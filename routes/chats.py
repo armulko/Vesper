@@ -101,21 +101,45 @@ def _get_or_create_main_fork(db, chat_id):
     return cur.lastrowid
 
 
+LAST_MESSAGE_MAX = 140
+
+
+def _truncate(text, limit=LAST_MESSAGE_MAX):
+    text = ' '.join((text or '').split())
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + '\u2026'
+
+
 @chats_bp.route('/character/<int:character_id>/chats', methods=['GET'])
 def get_character_chats(character_id):
-    """Список чатов персонажа — для UI 'создать чат / выбрать существующий'."""
+    """Список чатов персонажа. message_count / last_message считаются по
+    main-ветке чата (summary-сообщения не в счёт); last_message обрезан."""
     try:
         db = get_db()
         rows = db.execute(
             '''SELECT c.id, c.character_id, c.persona_id, c.title, c.created_at,
-                      c.updated_at, p.name AS persona_name
+                      c.updated_at, p.name AS persona_name,
+                      (SELECT COUNT(*) FROM messages m
+                        WHERE m.fork_id = mf.id AND m.is_summary = 0) AS message_count,
+                      (SELECT m.text FROM messages m
+                        WHERE m.fork_id = mf.id AND m.is_summary = 0
+                        ORDER BY m.seq DESC, m.id DESC LIMIT 1) AS last_message
                FROM chats c
                JOIN personas p ON p.id = c.persona_id
+               LEFT JOIN forks mf ON mf.id = (
+                   SELECT f.id FROM forks f
+                    WHERE f.chat_id = c.id AND f.parent_fork_id IS NULL
+                    ORDER BY f.id LIMIT 1)
                WHERE c.character_id = ?
-               ORDER BY c.updated_at DESC''',
+               ORDER BY c.updated_at DESC, c.id DESC''',
             (character_id,)
         ).fetchall()
-        return jsonify([_row_to_dict(r) for r in rows])
+        result = []
+        for r in rows:
+            d = _row_to_dict(r)
+            d['message_count'] = d['message_count'] or 0
+            d['last_message'] = _truncate(d['last_message']) if d['last_message'] else None
+            result.append(d)
+        return jsonify(result)
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -185,39 +209,6 @@ def rename_chat(chat_id):
         db.commit()
         if cur.rowcount == 0:
             return jsonify({'success': False, 'error': 'chat not found'}), 404
-        return jsonify({'success': True})
-    except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
-
-
-@chats_bp.route('/chat/<int:chat_id>/persona', methods=['PUT'])
-def set_chat_persona(chat_id):
-    """Меняет персону существующего чата. Заодно подключает персону к
-    персонажу чата (INSERT OR IGNORE) — инвариант: персона чата всегда
-    подключена к его персонажу."""
-    try:
-        data = request.json or {}
-        persona_id = data.get('persona_id')
-        if not isinstance(persona_id, int) or isinstance(persona_id, bool) or persona_id <= 0:
-            return jsonify({'success': False, 'error': 'persona_id required'}), 400
-
-        db = get_db()
-        chat = db.execute('SELECT id, character_id FROM chats WHERE id = ?', (chat_id,)).fetchone()
-        if not chat:
-            return jsonify({'success': False, 'error': 'chat not found'}), 404
-        persona = db.execute('SELECT id FROM personas WHERE id = ?', (persona_id,)).fetchone()
-        if not persona:
-            return jsonify({'success': False, 'error': 'persona not found'}), 404
-
-        db.execute(
-            'INSERT OR IGNORE INTO character_personas (character_id, persona_id) VALUES (?, ?)',
-            (chat['character_id'], persona_id)
-        )
-        db.execute(
-            "UPDATE chats SET persona_id = ?, updated_at = datetime('now') WHERE id = ?",
-            (persona_id, chat_id)
-        )
-        db.commit()
         return jsonify({'success': True})
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500

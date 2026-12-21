@@ -48,32 +48,42 @@ class ChatRoutesTest(unittest.TestCase):
         finally:
             conn.close()
 
-    def test_set_persona_ok_and_auto_connects(self):
+    def test_persona_route_removed(self):
         r = self.client.put('/chat/1/persona', json={'persona_id': 2})
-        self.assertEqual(r.status_code, 200)
-        self.assertTrue(r.get_json()['success'])
-        self.assertEqual(self.query('SELECT persona_id FROM chats WHERE id = 1')[0][0], 2)
-        links = {tuple(x) for x in self.query('SELECT character_id, persona_id FROM character_personas')}
-        self.assertIn((1, 2), links)
-
-    def test_set_persona_already_connected_no_duplicate(self):
-        r = self.client.put('/chat/1/persona', json={'persona_id': 1})
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(len(self.query('SELECT * FROM character_personas')), 1)
-
-    def test_set_persona_missing_id(self):
-        for body in ({}, {'persona_id': None}, {'persona_id': 'x'}, {'persona_id': 0}):
-            r = self.client.put('/chat/1/persona', json=body)
-            self.assertEqual(r.status_code, 400, body)
-
-    def test_set_persona_unknown_chat(self):
-        r = self.client.put('/chat/99/persona', json={'persona_id': 2})
-        self.assertEqual(r.status_code, 404)
-
-    def test_set_persona_unknown_persona(self):
-        r = self.client.put('/chat/1/persona', json={'persona_id': 99})
-        self.assertEqual(r.status_code, 404)
+        self.assertIn(r.status_code, (404, 405))
         self.assertEqual(self.query('SELECT persona_id FROM chats WHERE id = 1')[0][0], 1)
+
+    def test_chats_empty_chat_has_zero_count_and_null_last(self):
+        rows = self.client.get('/character/1/chats').get_json()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['message_count'], 0)
+        self.assertIsNone(rows[0]['last_message'])
+        self.assertEqual(rows[0]['persona_name'], 'P1')
+
+    def _add_messages(self, chat_id, msgs, fork_name='main', parent=None):
+        conn = vdb.connect()
+        cur = conn.execute('INSERT INTO forks (chat_id, parent_fork_id, name) VALUES (?, ?, ?)',
+                           (chat_id, parent, fork_name))
+        fid = cur.lastrowid
+        for seq, (text, is_summary) in enumerate(msgs):
+            conn.execute('INSERT INTO messages (fork_id, seq, text, is_user, is_summary) VALUES (?, ?, ?, 0, ?)',
+                         (fid, seq, text, is_summary))
+        conn.commit()
+        conn.close()
+        return fid
+
+    def test_chats_message_count_and_last_message(self):
+        main = self._add_messages(1, [('hello', 0), ('  line one\n\nline   two ', 0), ('sum', 1)])
+        self._add_messages(1, [('x', 0)] * 5, fork_name='alt', parent=main)
+        r = self.client.get('/character/1/chats').get_json()[0]
+        self.assertEqual(r['message_count'], 2)
+        self.assertEqual(r['last_message'], 'line one line two')
+
+    def test_chats_last_message_truncated(self):
+        self._add_messages(1, [('a' * 500, 0)])
+        r = self.client.get('/character/1/chats').get_json()[0]
+        self.assertEqual(len(r['last_message']), 140)
+        self.assertTrue(r['last_message'].endswith('\u2026'))
 
     def test_persona_characters_has_avatar_field(self):
         r = self.client.get('/persona/1/characters')

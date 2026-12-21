@@ -300,15 +300,20 @@
          выбирает существующий чат или создаёт новый (с выбором
          персоны из подключённых). Рендерится/управляется chats.js. -->
     <div id="chatListView" class="view">
-      <div class="view-container">
-        <div class="view-header">
-          <div class="view-title" id="chatListTitle">Chats</div>
-          <button class="view-back-btn desktop-only" onclick="switchView('load')"><svg width="14" height="14" viewBox="0 0 14 14"><use href="#icon-back"/></svg></button>
-        </div>
-        <div class="view-body">
-          <button class="save-btn" onclick="openNewChatPicker()">
-            <svg width="11" height="11" viewBox="0 0 14 14"><use href="#icon-plus"/></svg> New chat
+      <div class="view-container chat-list-container">
+        <div class="chat-list-header">
+          <button type="button" class="view-back-btn" aria-label="Back to characters" onclick="switchView('load')"><svg width="14" height="14" viewBox="0 0 14 14"><use href="#icon-back"/></svg></button>
+          <div class="chat-list-avatar" id="chatListAvatar"></div>
+          <div class="chat-list-heading">
+            <h1 class="chat-list-name" id="chatListTitle">Chats</h1>
+            <div class="chat-list-stats" id="chatListStats"></div>
+          </div>
+          <button type="button" class="chat-list-new-btn" onclick="openNewChatPicker()">
+            <svg width="11" height="11" viewBox="0 0 14 14" aria-hidden="true"><use href="#icon-plus"/></svg> New chat
           </button>
+        </div>
+        <div class="chat-list-offer hidden" id="chatListOffer"></div>
+        <div class="view-body">
           <div class="chat-list" id="chatListContainer"></div>
         </div>
       </div>
@@ -337,7 +342,7 @@
       </div>
     </div>
 
-    <!-- Generic persona/character picker (change chat persona, connect
+    <!-- Generic persona/character picker (connect
          persona to character, connect character to persona). Driven by
          openEntityPickerModal() in entityPicker.js. -->
     <div class="confirm-modal" id="entityPickerModal">

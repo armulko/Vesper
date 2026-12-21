@@ -12,19 +12,46 @@ async function fetchCharacterChats(characterId) {
 
 // Вызывается вместо прямого loadCharacter() при клике на карточку
 // персонажа в списке — теперь ведёт на список чатов, не сразу в чат.
-async function openChatList(characterId) {
+// opts.offerPersonaId: если ни один чат не использует эту персону —
+// сверху показывается предложение создать такой чат.
+let _chatListOfferPersonaId = null;
+
+async function openChatList(characterId, opts) {
     _chatListCharacterId = characterId;
-
-    const characters = await fetchCharacters();
-    const character = characters.find(c => c.id === characterId);
-    const titleEl = document.getElementById('chatListTitle');
-    if (titleEl) titleEl.textContent = character ? `${character.name} — chats` : 'Chats';
-
+    _chatListOfferPersonaId = opts && opts.offerPersonaId != null ? Number(opts.offerPersonaId) : null;
     switchView('chatList');
     await renderChatList();
 }
 
 let _chatListCache = [];
+
+function _formatChatDate(value) {
+    if (!value) return '';
+    // SQLite datetime('now') is UTC "YYYY-MM-DD HH:MM:SS"
+    const d = new Date(String(value).replace(' ', 'T') + 'Z');
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+function _plural(n, one, many) {
+    return `${n} ${n === 1 ? one : many}`;
+}
+
+function _renderChatListOffer(chats, personas) {
+    const offer = document.getElementById('chatListOffer');
+    if (!offer) return;
+    const pid = _chatListOfferPersonaId;
+    const persona = pid != null ? personas.find(p => Number(p.id) === pid) : null;
+    if (!persona || chats.some(c => Number(c.persona_id) === pid)) {
+        offer.classList.add('hidden');
+        offer.innerHTML = '';
+        return;
+    }
+    offer.innerHTML = `
+        <span class="chat-list-offer-text">No chat with <strong>${escapeHtml(persona.name)}</strong> yet.</span>
+        <button type="button" class="chat-list-new-btn" onclick="createChatForPersona(${Number(_chatListCharacterId)}, ${pid})">Create chat</button>`;
+    offer.classList.remove('hidden');
+}
 
 async function renderChatList() {
     const container = document.getElementById('chatListContainer');
@@ -32,32 +59,63 @@ async function renderChatList() {
 
     container.innerHTML = '<div class="grid-full-center"><div class="loader-spinner"></div></div>';
     try {
-        const chats = await fetchCharacterChats(_chatListCharacterId);
+        const characterId = Number(_chatListCharacterId);
+        const [chats, characters, personas, connected] = await Promise.all([
+            fetchCharacterChats(characterId),
+            fetchCharacters(),
+            fetchPersonas(),
+            fetchCharacterPersonas(characterId)
+        ]);
         _chatListCache = chats;
+
+        const character = characters.find(c => Number(c.id) === characterId);
+        const titleEl = document.getElementById('chatListTitle');
+        if (titleEl) titleEl.textContent = character ? character.name : 'Chats';
+        const avatarEl = document.getElementById('chatListAvatar');
+        if (avatarEl) avatarEl.innerHTML = character ? characterAvatarImg(character) : '';
+        const statsEl = document.getElementById('chatListStats');
+        if (statsEl) {
+            statsEl.textContent =
+                `${_plural(chats.length, 'chat', 'chats')} · ${connected.length} ${connected.length === 1 ? 'persona' : 'personas'} connected`;
+        }
+        _renderChatListOffer(chats, personas);
+
         if (!chats.length) {
             container.innerHTML = '<div class="empty-state">No chats yet — start one</div>';
             return;
         }
-        const characterId = Number(_chatListCharacterId);
-        container.innerHTML = chats.map(chat => {
+        const personaById = new Map(personas.map(p => [Number(p.id), p]));
+        container.innerHTML = chats.map((chat, index) => {
             const id = Number(chat.id);
+            const title = chat.title || 'Untitled chat';
+            const persona = personaById.get(Number(chat.persona_id));
+            const count = Number(chat.message_count) || 0;
+            const last = chat.last_message
+                ? `<span class="chat-list-item-last">${escapeHtml(chat.last_message)}</span>`
+                : '<span class="chat-list-item-last empty">No messages yet</span>';
+            const meta = [`as ${chat.persona_name}`, _plural(count, 'message', 'messages'), _formatChatDate(chat.updated_at)]
+                .filter(Boolean).join(' · ');
             return `
-            <div class="chat-list-item" data-chat-id="${id}" onclick="loadCharacter(${characterId}, 'chat', ${id})">
-                <div class="chat-list-item-main">
-                    <div class="chat-list-item-title">${escapeHtml(chat.title || 'Untitled chat')}</div>
-                    <div class="chat-list-item-sub">with ${escapeHtml(chat.persona_name)}</div>
-                </div>
-                <div class="chat-list-item-actions">
-                    <button class="action-btn" title="Rename" onclick="event.stopPropagation(); startRenameChat(${id})">
-                        <img src="/static/icons/edit.svg" alt="rename">
+            <div class="chat-list-item${index === 0 ? ' latest' : ''}" data-chat-id="${id}">
+                <button type="button" class="chat-list-open" onclick="loadCharacter(${characterId}, 'chat', ${id})">
+                    <span class="chat-list-item-avatar">${persona ? personaAvatarImg(persona) : ''}</span>
+                    <span class="chat-list-item-main">
+                        <span class="chat-list-item-titlerow">
+                            <span class="chat-list-item-title">${escapeHtml(title)}</span>
+                            ${index === 0 ? '<span class="chat-list-pill">last opened</span>' : ''}
+                        </span>
+                        ${last}
+                        <span class="chat-list-item-meta">${escapeHtml(meta)}</span>
+                    </span>
+                </button>
+                <span class="chat-list-item-actions">
+                    <button type="button" class="chat-list-action" title="Rename" aria-label="Rename chat ${escapeHtml(title)}" onclick="startRenameChat(${id})">
+                        <img src="/static/icons/edit.svg" alt="">
                     </button>
-                    <button class="action-btn" title="Change persona" onclick="event.stopPropagation(); openChangeChatPersona(${id})">
-                        <img src="/static/icons/personas.svg" alt="change persona">
+                    <button type="button" class="chat-list-action danger" title="Delete" aria-label="Delete chat ${escapeHtml(title)}" onclick="deleteChat(${id})">
+                        <img src="/static/icons/trash.svg" alt="">
                     </button>
-                    <button class="action-btn delete-btn" title="Delete" onclick="event.stopPropagation(); deleteChat(${id})">
-                        <img src="/static/icons/trash.svg" alt="delete">
-                    </button>
-                </div>
+                </span>
             </div>`;
         }).join('');
     } catch (e) {
@@ -67,20 +125,26 @@ async function renderChatList() {
 }
 
 // ── Rename (inline) ─────────────────────────────────────────────────
+// The open button is hidden and replaced by an input next to the actions —
+// an input must not live inside a button.
 function startRenameChat(chatId) {
     const row = document.querySelector(`#chatListContainer .chat-list-item[data-chat-id="${Number(chatId)}"]`);
-    const titleEl = row && row.querySelector('.chat-list-item-title');
-    if (!titleEl || titleEl.querySelector('input')) return;
+    const openBtn = row && row.querySelector('.chat-list-open');
+    if (!openBtn || row.querySelector('.chat-list-rename')) return;
     const chat = _chatListCache.find(c => Number(c.id) === Number(chatId));
     const original = (chat && chat.title) || '';
 
+    const wrap = document.createElement('div');
+    wrap.className = 'chat-list-rename';
     const input = document.createElement('input');
     input.type = 'text';
     input.className = 'chat-list-rename-input';
+    input.setAttribute('aria-label', 'Chat title');
     input.value = original;
     input.maxLength = 200;
-    titleEl.textContent = '';
-    titleEl.appendChild(input);
+    wrap.appendChild(input);
+    openBtn.hidden = true;
+    row.insertBefore(wrap, openBtn);
     input.focus();
     input.select();
 
@@ -102,50 +166,11 @@ function startRenameChat(chatId) {
             renderChatList();
         }).catch(e => { showCustomAlert('Error: ' + e); renderChatList(); });
     };
-    input.addEventListener('click', e => e.stopPropagation());
     input.addEventListener('keydown', e => {
         if (e.key === 'Enter') { e.preventDefault(); finish(true); }
         else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
     });
     input.addEventListener('blur', () => finish(true));
-}
-
-// ── Change persona of an existing chat ─────────────────────────────
-async function openChangeChatPersona(chatId) {
-    const chat = _chatListCache.find(c => Number(c.id) === Number(chatId));
-    if (!chat) return;
-    try {
-        const [personas, connected] = await Promise.all([
-            fetchPersonas(),
-            fetchCharacterPersonas(_chatListCharacterId)
-        ]);
-        openEntityPickerModal({
-            kind: 'persona',
-            title: 'Change persona',
-            text: 'Pick the persona this chat should use:',
-            items: personas,
-            connectedIds: connected.map(p => p.id),
-            selectedId: chat.persona_id,
-            emptyText: 'No personas yet',
-            onPick: persona => {
-                if (Number(persona.id) === Number(chat.persona_id)) return;
-                fetch(`${BASE_URL}/chat/${Number(chatId)}/persona`, {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ persona_id: persona.id })
-                }).then(r => r.json()).then(data => {
-                    if (data.success) {
-                        if (currentChatId === Number(chatId)) currentPersona = persona;
-                        renderChatList();
-                    } else {
-                        showCustomAlert('Could not change persona: ' + (data.error || 'unknown error'));
-                    }
-                }).catch(e => showCustomAlert('Error: ' + e));
-            }
-        });
-    } catch (e) {
-        showCustomAlert('Error: ' + e);
-    }
 }
 
 function deleteChat(chatId) {
@@ -255,13 +280,21 @@ async function pickPersonaForNewChat(persona, alreadyConnected) {
                 return;
             }
         }
+        closeNewChatPicker();
+        await createChatForPersona(characterId, persona.id);
+    } catch (e) {
+        showCustomAlert('Error: ' + e);
+    }
+}
+
+async function createChatForPersona(characterId, personaId) {
+    try {
         const r = await fetch(`${BASE_URL}/create_chat`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ character_id: characterId, persona_id: persona.id, title: 'New chat' })
+            body: JSON.stringify({ character_id: characterId, persona_id: personaId, title: 'New chat' })
         });
         const data = await r.json();
-        closeNewChatPicker();
         if (data.success) {
             loadCharacter(characterId, 'chat', data.chat_id);
         } else {

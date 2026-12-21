@@ -353,6 +353,12 @@
   color: var(--gold);
 }
 
+.sidebar-lorebooks-btn {
+  margin-bottom: var(--space-1);
+  border-style: solid;
+  border-color: var(--border-2);
+}
+
 .sidebar-secondary-btn svg {
   width: 11px;
   height: 11px;

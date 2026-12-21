@@ -154,3 +154,90 @@
 .connect-picker-row {
   display: flex;
 }
+
+
+/* Connected cards in the editors: open button + sibling disconnect button
+   (two buttons side by side, never nested). */
+.connected-cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+  min-width: 0;
+}
+
+.connected-card {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  transition:
+    border-color var(--dur) var(--ease),
+    background var(--dur) var(--ease);
+}
+
+.connected-card:hover,
+.connected-card:focus-within {
+  border-color: var(--gold-border);
+  background: var(--gold-dim);
+}
+
+.connected-card-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 0;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.connected-card-open:focus-visible {
+  outline: none;
+}
+
+.connected-card-open:hover .entity-picker-name,
+.connected-card-open:focus-visible .entity-picker-name {
+  color: var(--gold-light);
+}
+
+.connected-card-remove {
+  width: var(--space-8);
+  height: var(--space-8);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  background: transparent;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-md);
+  color: var(--text-muted);
+  font-size: var(--text-lg);
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    border-color var(--dur) var(--ease),
+    color var(--dur) var(--ease),
+    background var(--dur) var(--ease);
+}
+
+.connected-card-remove:hover,
+.connected-card-remove:focus-visible {
+  outline: none;
+  border-color: var(--danger-border);
+  color: var(--danger);
+  background: var(--danger-dim);
+}
+
+.connected-chips-list > .connected-cards {
+  flex: 1 1 100%;
+}

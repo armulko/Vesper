@@ -183,6 +183,7 @@ function saveCharacter() {
             document.getElementById('imagePreview').innerHTML = '<div class="image-preview-placeholder">Choose a photo</div>';
             characterImage = null;
             editingCharacterId = null;
+            if (typeof markEditorClean === 'function') markEditorClean('character');
             _pickAndPreviewDefaultAvatar();
             document.querySelector('.save-btn').textContent = 'Save character';
             showCustomAlert(method === 'PUT' ? 'Character updated!' : 'Character saved!');
@@ -326,6 +327,7 @@ function editCharacter(id, event) {
          'characterPersonality', 'characterScenario', 'characterMesExample',
          'characterSystemPrompt', 'characterPostHistory', 'characterCreatorNotes']
             .forEach(id => _autoResizeTextarea(document.getElementById(id)));
+        if (typeof markEditorClean === 'function') markEditorClean('character');
     }).catch(error => console.error('Error loading character:', error));
 }
 
@@ -381,6 +383,7 @@ function _resetCharacterForm() {
     _validateSaveBtn();
     renderCharacterConnectedPersonas(null);
     if (typeof renderCharacterConnectedLorebooks === 'function') renderCharacterConnectedLorebooks(null);
+    if (typeof markEditorClean === 'function') markEditorClean('character');
 }
 
 function showDeleteConfirm(id, event) {
@@ -968,12 +971,12 @@ async function renderCharacterConnectedPersonas(characterId) {
         if (!connected.length) {
             container.innerHTML = '<div class="empty-state-small">No personas connected yet</div>';
         } else {
-            container.innerHTML = connected.map(p => `
-                <div class="connected-chip" data-persona-id="${Number(p.id)}">
-                    <span>${escapeHtml(p.name)}</span>
-                    <button class="chip-remove-btn" onclick="disconnectCharacterFromPersona(${Number(characterId)}, ${Number(p.id)})">×</button>
-                </div>
-            `).join('');
+            renderConnectedCards(container, {
+                kind: 'persona',
+                items: connected,
+                onOpen: p => openChatListFromEditor('character', characterId, p.id),
+                onDisconnect: p => disconnectCharacterFromPersona(characterId, p.id)
+            });
         }
     } catch (e) {
         console.error('Error loading connected personas:', e);

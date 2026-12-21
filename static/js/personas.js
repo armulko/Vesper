@@ -72,6 +72,7 @@ function _resetPersonaForm() {
     const saveBtn = document.querySelectorAll('.save-btn')[1];
     if (saveBtn) saveBtn.textContent = 'Save persona';
     renderPersonaConnectedCharacters(null);
+    if (typeof markEditorClean === 'function') markEditorClean('persona');
 }
 
 async function fetchPersonas() {
@@ -151,6 +152,7 @@ function savePersona() {
             personaImage = null;
             editingPersonaId = null;
             _pickAndPreviewPersonaDefaultAvatar();
+            if (typeof markEditorClean === 'function') markEditorClean('persona');
 
             const saveBtn = document.querySelectorAll('.save-btn')[1];
             if (saveBtn) saveBtn.textContent = 'Save persona';
@@ -189,6 +191,7 @@ function editPersona(id, event) {
 
         switchView('createPersona');
         _autoResizeTextarea(document.getElementById('personaDescription'));
+        if (typeof markEditorClean === 'function') markEditorClean('persona');
     }).catch(error => console.error('Error loading persona:', error));
 }
 
@@ -254,12 +257,12 @@ async function renderPersonaConnectedCharacters(personaId) {
             container.innerHTML = '<div class="empty-state-small">Not connected to any character yet</div>';
             return;
         }
-        container.innerHTML = characters.map(c => `
-            <div class="connected-chip" data-character-id="${Number(c.id)}">
-                <span>${escapeHtml(c.name)}</span>
-                <button class="chip-remove-btn" onclick="disconnectPersonaFromCharacter(${Number(personaId)}, ${Number(c.id)})">×</button>
-            </div>
-        `).join('');
+        renderConnectedCards(container, {
+            kind: 'character',
+            items: characters,
+            onOpen: c => openChatListFromEditor('persona', c.id),
+            onDisconnect: c => disconnectPersonaFromCharacter(personaId, c.id)
+        });
     } catch (e) {
         console.error('Error loading connected characters:', e);
         container.innerHTML = '';

@@ -198,7 +198,7 @@ def get_persona_characters(persona_id):
     try:
         db = get_db()
         rows = db.execute(
-            '''SELECT c.id, c.name, c.default_avatar FROM characters c
+            '''SELECT c.id, c.name, c.description, c.default_avatar FROM characters c
                JOIN character_personas cp ON cp.character_id = c.id
                WHERE cp.persona_id = ?
                ORDER BY c.id''',
