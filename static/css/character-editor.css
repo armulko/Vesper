@@ -929,3 +929,372 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ═══════════════════════════════════════════════════
+   CHARACTER CARD INTERNALS (clickable area, name, edit)
+═══════════════════════════════════════════════════ */
+.character-card-clickable {
+  min-width: 0;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+
+.character-card-clickable:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--gold-dim);
+}
+
+.character-card-name {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color var(--dur) var(--ease);
+}
+
+.character-card:hover .character-card-name {
+  color: var(--gold-light);
+}
+
+.action-btn:focus-visible {
+  outline: none;
+  border-color: var(--gold-border);
+  box-shadow: 0 0 0 3px var(--gold-dim);
+}
+
+.edit-btn:hover {
+  background: var(--gold-dim);
+  border-color: var(--gold-border);
+}
+
+.character-card:focus-within .character-actions {
+  opacity: 1;
+}
+
+/* ═══════════════════════════════════════════════════
+   SHARED: SMALL EMPTY STATE
+═══════════════════════════════════════════════════ */
+.empty-state-small {
+  padding: var(--space-3);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  letter-spacing: var(--tracking-wide);
+  line-height: var(--leading-base);
+  text-align: center;
+}
+
+/* ═══════════════════════════════════════════════════
+   CHAT LIST
+═══════════════════════════════════════════════════ */
+.chat-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.chat-list-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  cursor: pointer;
+  transition:
+    border-color var(--dur) var(--ease),
+    background var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
+}
+
+.chat-list-item:hover {
+  border-color: var(--neutral-border);
+  background: var(--neutral-dim);
+  box-shadow: var(--shadow-sm);
+}
+
+.chat-list-item:focus-visible {
+  outline: none;
+  border-color: var(--gold-border);
+  box-shadow: 0 0 0 3px var(--gold-dim);
+}
+
+.chat-list-item:active {
+  background: var(--surface-3);
+}
+
+.chat-list-item-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.chat-list-item-title {
+  font-size: var(--text-base);
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-list-item:hover .chat-list-item-title {
+  color: var(--gold-light);
+}
+
+.chat-list-item-sub {
+  margin-top: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ═══════════════════════════════════════════════════
+   CONNECTED CHIPS + PERSONA PICKER
+═══════════════════════════════════════════════════ */
+.connected-chips-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.connected-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
+  background: var(--gold-dim);
+  border: 1px solid var(--gold-border);
+  border-radius: var(--radius-full);
+  color: var(--gold-light);
+  font-size: var(--text-sm);
+  letter-spacing: var(--tracking-wide);
+  transition:
+    background var(--dur) var(--ease),
+    border-color var(--dur) var(--ease);
+}
+
+.connected-chip:hover {
+  background: var(--surface-3);
+  border-color: var(--gold);
+}
+
+.connected-chip > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chip-remove-btn {
+  width: var(--space-5);
+  height: var(--space-5);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  color: var(--text-muted);
+  font-size: var(--text-base);
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    border-color var(--dur) var(--ease),
+    color var(--dur) var(--ease),
+    background var(--dur) var(--ease);
+}
+
+.chip-remove-btn:hover {
+  border-color: var(--danger-border);
+  color: var(--danger);
+  background: var(--danger-dim);
+}
+
+.chip-remove-btn:focus-visible {
+  outline: none;
+  border-color: var(--danger-border);
+  box-shadow: 0 0 0 3px var(--danger-dim);
+}
+
+.connect-persona-row {
+  display: flex;
+  align-items: stretch;
+  gap: var(--space-2);
+}
+
+.connect-persona-row .field-input {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}
+
+.connect-persona-row .field-add-btn {
+  width: auto;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.persona-pick-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: calc(var(--sidebar-w) * 1.2);
+  overflow-y: auto;
+}
+
+.persona-pick-item {
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text);
+  font-size: var(--text-base);
+  cursor: pointer;
+  transition:
+    border-color var(--dur) var(--ease),
+    background var(--dur) var(--ease),
+    color var(--dur) var(--ease);
+}
+
+.persona-pick-item > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.persona-pick-item:hover {
+  border-color: var(--gold-border);
+  background: var(--gold-dim);
+  color: var(--gold-light);
+}
+
+.persona-pick-item:focus-visible {
+  outline: none;
+  border-color: var(--gold-border);
+  box-shadow: 0 0 0 3px var(--gold-dim);
+}
+
+.persona-pick-item:active {
+  background: var(--surface-3);
+}
+
+/* ═══════════════════════════════════════════════════
+   LOREBOOK EDITOR
+═══════════════════════════════════════════════════ */
+.lorebook-editor-content {
+  max-width: calc(var(--sidebar-w) * 2);
+  max-height: calc(100dvh - var(--space-8));
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.lorebook-editor-row {
+  margin-bottom: 0;
+}
+
+.field-checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  line-height: var(--leading-base);
+  cursor: pointer;
+  transition: color var(--dur) var(--ease);
+}
+
+.lorebook-editor-row .field-checkbox-label {
+  margin-top: 0;
+}
+
+.field-checkbox-label:hover {
+  color: var(--text);
+}
+
+.field-checkbox-label input[type="checkbox"] {
+  flex-shrink: 0;
+  margin: 0;
+  accent-color: var(--gold);
+  cursor: pointer;
+}
+
+.field-checkbox-label input[type="checkbox"]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--gold-dim);
+}
+
+.lorebook-entry-item {
+  margin-bottom: var(--space-3);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.lorebook-entry-item .field-accordion-header {
+  background: var(--surface-2);
+  gap: var(--space-2);
+}
+
+.lorebook-entry-item .field-accordion-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lorebook-entry-keys,
+.lorebook-entry-content,
+.lorebook-entry-priority {
+  margin-bottom: var(--space-3);
+}
+
+.lorebook-entry-priority {
+  width: 50%;
+  min-width: calc(var(--space-12) * 2);
+}
+
+.lorebook-entry-content {
+  min-height: calc(var(--space-12) * 2);
+  resize: vertical;
+}
+
+@media (max-width: 767px) {
+  .connect-persona-row {
+    flex-direction: column;
+  }
+
+  .connect-persona-row .field-add-btn {
+    width: 100%;
+    padding: var(--space-3);
+  }
+
+  .chat-list-item {
+    padding: var(--space-3);
+  }
+
+  .chip-remove-btn {
+    width: var(--space-6);
+    height: var(--space-6);
+  }
+
+  .lorebook-editor-content {
+    padding: var(--space-4);
+  }
+
+  .lorebook-entry-priority {
+    width: 100%;
+  }
+}
