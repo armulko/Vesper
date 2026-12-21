@@ -1,4 +1,5 @@
 import os
+import json
 import base64
 from flask import Blueprint, request, jsonify, send_file
 from db import get_db
@@ -37,8 +38,21 @@ def delete_avatar(persona_id):
 
 def _row_to_dict(row):
     d = dict(row)
+    d.pop('raw', None)
+    d.pop('source_key', None)
     d['has_avatar'] = os.path.exists(get_avatar_path(d['id']))
     return d
+
+
+def _merge_raw(raw_text, incoming):
+    try:
+        raw = json.loads(raw_text) if raw_text else {}
+    except (json.JSONDecodeError, TypeError):
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    raw.update(incoming)
+    return json.dumps(raw, ensure_ascii=False)
 
 
 @personas_bp.route('/get_personas', methods=['GET'])
@@ -68,10 +82,10 @@ def save_persona():
 
         db = get_db()
         cur = db.execute(
-            '''INSERT INTO personas (name, description, default_avatar)
-               VALUES (?, ?, ?)''',
+            '''INSERT INTO personas (name, description, default_avatar, raw)
+               VALUES (?, ?, ?, ?)''',
             (data.get('name', 'Unknown'), data.get('description', ''),
-             pick_random_default_avatar())
+             pick_random_default_avatar(), json.dumps(data, ensure_ascii=False))
         )
         new_id = cur.lastrowid
         db.commit()
@@ -91,7 +105,7 @@ def update_persona(persona_id):
         image_data = data.pop('image', None)
 
         db = get_db()
-        existing = db.execute('SELECT id FROM personas WHERE id = ?', (persona_id,)).fetchone()
+        existing = db.execute('SELECT id, raw FROM personas WHERE id = ?', (persona_id,)).fetchone()
         if not existing:
             return jsonify({'success': False, 'error': 'persona not found'}), 404
 
@@ -99,10 +113,11 @@ def update_persona(persona_id):
         # что в characters.py: назначается один раз на INSERT, никогда не
         # трогается на UPDATE.
         db.execute(
-            '''UPDATE personas SET name = ?, description = ?,
+            '''UPDATE personas SET name = ?, description = ?, raw = ?,
                    updated_at = datetime('now')
                WHERE id = ?''',
-            (data.get('name', 'Unknown'), data.get('description', ''), persona_id)
+            (data.get('name', 'Unknown'), data.get('description', ''),
+             _merge_raw(existing['raw'], data), persona_id)
         )
         db.commit()
 

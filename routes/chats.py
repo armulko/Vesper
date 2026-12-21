@@ -15,6 +15,7 @@ def _message_to_dict(row):
     characters.py, но локально: тут всего два таких поля, отдельная
     константа не оправдана."""
     d = dict(row)
+    d.pop('raw', None)  # internal: full original message dict, not part of the API
     for field in ('versions', 'raw_versions'):
         raw = d.get(field)
         try:
@@ -22,6 +23,56 @@ def _message_to_dict(row):
         except (json.JSONDecodeError, TypeError):
             d[field] = None
     return d
+
+
+def _load_raw(text):
+    try:
+        raw = json.loads(text) if text else {}
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _match_old_raws(old_rows, history):
+    """save_chat_history rewrites every message, so the stored `raw` (full
+    original message incl. fields this app doesn't know) has to be carried
+    over to the rewritten rows. Match incoming messages to old rows:
+    pass 1 exact (is_user, text, versions), pass 2 same position and role
+    (edited text). Returns a list parallel to `history`: old raw dict or None."""
+    result = [None] * len(history)
+    used = set()
+    def key(is_user, text, versions):
+        return (1 if is_user else 0, text or '',
+                json.dumps(versions, ensure_ascii=False, sort_keys=True) if versions else None)
+    for i, msg in enumerate(history):
+        if not isinstance(msg, dict):
+            continue
+        k = key(msg.get('isUser'), msg.get('text', ''), msg.get('versions'))
+        for j, o in enumerate(old_rows):
+            if j in used:
+                continue
+            try:
+                ov = json.loads(o['versions']) if o['versions'] else None
+            except (json.JSONDecodeError, TypeError):
+                ov = None
+            if key(o['is_user'], o['text'], ov) == k:
+                used.add(j)
+                result[i] = _load_raw(o['raw'])
+                break
+    for i, msg in enumerate(history):
+        if result[i] is not None or not isinstance(msg, dict):
+            continue
+        if i < len(old_rows) and i not in used \
+                and bool(old_rows[i]['is_user']) == bool(msg.get('isUser')):
+            used.add(i)
+            result[i] = _load_raw(old_rows[i]['raw'])
+    return result
+
+
+def _merged_raw(old_raw, msg):
+    raw = dict(old_raw) if old_raw else {}
+    raw.update(msg)
+    return json.dumps(raw, ensure_ascii=False)
 
 
 def _get_or_create_main_fork(db, chat_id):
@@ -189,6 +240,11 @@ def save_chat_history(chat_id):
         else:
             fork_id = _get_or_create_main_fork(db, chat_id)
 
+        old_rows = db.execute(
+            'SELECT seq, is_user, text, versions, raw FROM messages WHERE fork_id = ? ORDER BY seq',
+            (fork_id,)
+        ).fetchall()
+        old_raws = _match_old_raws(old_rows, history)
         db.execute('DELETE FROM messages WHERE fork_id = ?', (fork_id,))
         for seq, msg in enumerate(history):
             versions = msg.get('versions')
@@ -196,8 +252,8 @@ def save_chat_history(chat_id):
             db.execute(
                 '''INSERT INTO messages (
                        fork_id, seq, text, is_user, versions, raw_versions,
-                       active_version, is_archived, is_summary
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                       active_version, is_archived, is_summary, raw
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                 (
                     fork_id, seq, msg.get('text', ''),
                     1 if msg.get('isUser') else 0,
@@ -206,6 +262,7 @@ def save_chat_history(chat_id):
                     msg.get('activeVersion', 0),
                     1 if msg.get('isArchived') else 0,
                     1 if msg.get('isSummary') else 0,
+                    _merged_raw(old_raws[seq], msg),
                 )
             )
         db.execute("UPDATE chats SET updated_at = datetime('now') WHERE id = ?", (chat_id,))

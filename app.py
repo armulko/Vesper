@@ -19,9 +19,11 @@ from routes.data_files import data_files_bp
 from routes.forks import forks_bp
 from routes.chats import chats_bp
 from routes.lorebooks import lorebooks_bp
+import db
 
 app = Flask(__name__)
 CORS(app)
+db.init_app(app)
 
 app.register_blueprint(chat_bp)
 app.register_blueprint(characters_bp)

@@ -71,3 +71,9 @@ desktop.ini
 # ── Misc local artifacts ──
 *.tmp
 *.bak
+
+# ── SQLite database files ──
+*.db
+*.db-wal
+*.db-shm
+*.db-journal

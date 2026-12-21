@@ -24,6 +24,34 @@ def ensure_dirs():
 JSON_FIELDS = ('alternate_greetings', 'tags', 'extensions')
 
 
+CARD_FIELDS = ('name', 'description', 'personality', 'scenario', 'first_mes',
+               'mes_example', 'creator_notes', 'system_prompt',
+               'post_history_instructions', 'alternate_greetings', 'tags',
+               'creator', 'character_version', 'extensions')
+
+
+def merge_raw(raw_text, incoming):
+    """Merge an incoming payload into the stored raw record, keeping every
+    key the payload doesn't mention (unknown fields, character_book, spec...).
+    Migrated records are card-shaped ({'data': {...}}): card fields go into
+    raw['data'], everything else at top level."""
+    try:
+        raw = json.loads(raw_text) if raw_text else {}
+    except (json.JSONDecodeError, TypeError):
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    card = raw.get('data') if isinstance(raw.get('data'), dict) else None
+    for k, v in incoming.items():
+        if card is not None and k in CARD_FIELDS:
+            card[k] = v
+            if k == 'name' and 'name' in raw:
+                raw['name'] = v
+        else:
+            raw[k] = v
+    return json.dumps(raw, ensure_ascii=False)
+
+
 def get_avatar_path(character_id):
     return os.path.join(AVATARS_DIR, f'{character_id}.jpg')
 
@@ -59,6 +87,8 @@ def _row_to_dict(row):
     настоящие списки/объекты и добавляя derived has_avatar (см. схему —
     это поле сознательно не хранится в БД, всегда считается с диска)."""
     d = dict(row)
+    d.pop('raw', None)         # internal: full original record, never part of the API
+    d.pop('source_key', None)  # internal: migration key
     for field in JSON_FIELDS:
         raw = d.get(field)
         try:
@@ -102,8 +132,8 @@ def save_character():
                    name, description, personality, scenario, first_mes,
                    mes_example, creator_notes, system_prompt,
                    post_history_instructions, alternate_greetings, tags,
-                   creator, character_version, extensions, default_avatar, draft
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                   creator, character_version, extensions, default_avatar, draft, raw
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
             (
                 data.get('name', 'Unknown'),
                 data.get('description', ''),
@@ -121,6 +151,7 @@ def save_character():
                 json.dumps(data.get('extensions', {}), ensure_ascii=False),
                 _pick_default_avatar(),
                 data.get('draft', ''),
+                json.dumps(data, ensure_ascii=False),
             )
         )
         new_id = cur.lastrowid
@@ -141,7 +172,7 @@ def update_character(character_id):
         image_data = data.pop('image', None)
 
         db = get_db()
-        existing = db.execute('SELECT id FROM characters WHERE id = ?', (character_id,)).fetchone()
+        existing = db.execute('SELECT id, raw FROM characters WHERE id = ?', (character_id,)).fetchone()
         if not existing:
             return jsonify({'success': False, 'error': 'character not found'}), 404
 
@@ -151,7 +182,7 @@ def update_character(character_id):
                    first_mes = ?, mes_example = ?, creator_notes = ?,
                    system_prompt = ?, post_history_instructions = ?,
                    alternate_greetings = ?, tags = ?, creator = ?,
-                   character_version = ?, extensions = ?,
+                   character_version = ?, extensions = ?, raw = ?,
                    updated_at = datetime('now')
                WHERE id = ?''',
             (
@@ -169,6 +200,7 @@ def update_character(character_id):
                 data.get('creator', ''),
                 data.get('character_version', ''),
                 json.dumps(data.get('extensions', {}), ensure_ascii=False),
+                merge_raw(existing['raw'], data),
                 character_id,
             )
         )

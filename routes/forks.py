@@ -82,12 +82,12 @@ def create_fork():
             db.execute(
                 '''INSERT INTO messages (
                        fork_id, seq, text, is_user, versions, raw_versions,
-                       active_version, is_archived, is_summary
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                       active_version, is_archived, is_summary, raw
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
                 (
                     new_fork_id, msg['seq'], msg['text'], msg['is_user'],
                     msg['versions'], msg['raw_versions'], msg['active_version'],
-                    msg['is_archived'], msg['is_summary'],
+                    msg['is_archived'], msg['is_summary'], msg['raw'],
                 )
             )
 
@@ -153,6 +153,7 @@ def get_fork_history(fork_id):
         result = []
         for r in rows:
             d = dict(r)
+            d.pop('raw', None)
             for field in ('versions', 'raw_versions'):
                 raw = d.get(field)
                 try:
