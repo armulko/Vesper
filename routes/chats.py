@@ -22,6 +22,13 @@ def _message_to_dict(row):
             d[field] = json.loads(raw) if raw else None
         except (json.JSONDecodeError, TypeError):
             d[field] = None
+    for old, new in (('is_user', 'isUser'), ('is_archived', 'isArchived'),
+                     ('is_summary', 'isSummary')):
+        if old in d:
+            d[new] = bool(d.pop(old))
+    for old, new in (('active_version', 'activeVersion'), ('raw_versions', 'rawVersions')):
+        if old in d:
+            d[new] = d.pop(old)
     return d
 
 
