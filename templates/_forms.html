@@ -223,8 +223,8 @@
                but character side also needs a way to ADD a connection (pick
                from all personas), not just view/remove existing ones.
                Rendered/wired by characters.js: renderCharacterConnectedPersonas() /
-               connectPersonaToCurrentCharacter() (грубая версия — plain
-               <select> + button, no search/autocomplete yet). -->
+               connectPersonaToCurrentCharacter() (opens the shared searchable
+               picker, see entityPicker.js). -->
           <div class="field-accordion" id="acc-connected-personas">
             <div class="field-accordion-header" onclick="this.parentElement.classList.toggle('open')">
               <span class="field-accordion-title">Connected personas</span>
@@ -232,10 +232,9 @@
             <div class="field-accordion-body">
               <div class="field-accordion-body-inner">
                 <div id="characterConnectedPersonas" class="connected-chips-list"></div>
-                <div class="connect-persona-row">
-                  <select id="connectPersonaSelect" class="field-input"></select>
-                  <button class="field-add-btn" onclick="connectPersonaToCurrentCharacter()">
-                    <svg width="11" height="11" viewBox="0 0 14 14"><use href="#icon-plus"/></svg> Connect
+                <div class="connect-picker-row">
+                  <button type="button" class="field-add-btn" onclick="connectPersonaToCurrentCharacter()">
+                    <svg width="11" height="11" viewBox="0 0 14 14"><use href="#icon-plus"/></svg> Connect persona
                   </button>
                 </div>
               </div>
@@ -315,14 +314,39 @@
       </div>
     </div>
 
-    <!-- New chat: pick a connected persona to start with -->
+    <!-- New chat: pick any persona (connected ones first); an unconnected
+         pick is connected first, then the chat is created. -->
     <div class="confirm-modal" id="newChatPersonaModal">
-      <div class="confirm-content">
+      <div class="confirm-content entity-picker-modal">
         <div class="confirm-title">Start a new chat</div>
         <div class="confirm-text">Pick a persona to talk as:</div>
-        <div id="newChatPersonaList" class="persona-pick-list"></div>
+        <div class="entity-picker-newrow">
+          <button type="button" class="field-add-btn" onclick="toggleNewChatPersonaForm()">
+            <svg width="11" height="11" viewBox="0 0 14 14"><use href="#icon-plus"/></svg> New persona
+          </button>
+        </div>
+        <div id="newChatPersonaForm" class="entity-picker-newform hidden">
+          <input type="text" class="field-input" id="newChatPersonaName" placeholder="Persona name…" maxlength="100">
+          <textarea class="field-input" id="newChatPersonaDesc" rows="3" placeholder="Description (optional)…"></textarea>
+          <button type="button" class="save-btn" onclick="createPersonaFromChatPicker()">Create persona</button>
+        </div>
+        <div id="newChatPersonaList"></div>
         <div class="confirm-buttons">
           <button class="confirm-btn confirm-no" onclick="closeNewChatPicker()">Cancel</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Generic persona/character picker (change chat persona, connect
+         persona to character, connect character to persona). Driven by
+         openEntityPickerModal() in entityPicker.js. -->
+    <div class="confirm-modal" id="entityPickerModal">
+      <div class="confirm-content entity-picker-modal">
+        <div class="confirm-title" id="entityPickerTitle"></div>
+        <div class="confirm-text" id="entityPickerText"></div>
+        <div id="entityPickerBody"></div>
+        <div class="confirm-buttons">
+          <button class="confirm-btn confirm-no" onclick="closeEntityPickerModal()">Cancel</button>
         </div>
       </div>
     </div>
@@ -380,9 +404,8 @@
                    renderPersonaConnectedCharacters(). Empty on a new
                    (not-yet-saved) persona; populated when editing an
                    existing one. Connecting a NEW character to this persona
-                   happens from the character's own form (грубая версия:
-                   this side only shows what's already connected + lets you
-                   disconnect). -->
+                   can be done from either side: the button below opens the
+                   shared searchable picker. -->
               <div class="field-accordion" id="acc-connected-characters">
                 <div class="field-accordion-header" onclick="this.parentElement.classList.toggle('open')">
                   <span class="field-accordion-title">Connected characters</span>
@@ -390,6 +413,11 @@
                 <div class="field-accordion-body">
                   <div class="field-accordion-body-inner">
                     <div id="personaConnectedCharacters" class="connected-chips-list"></div>
+                    <div class="connect-picker-row">
+                      <button type="button" class="field-add-btn" onclick="connectCharacterToCurrentPersona()">
+                        <svg width="11" height="11" viewBox="0 0 14 14"><use href="#icon-plus"/></svg> Connect character
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>

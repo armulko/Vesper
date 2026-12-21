@@ -4,6 +4,7 @@ import base64
 from flask import Blueprint, request, jsonify, send_file
 from db import get_db
 from routes.default_avatars import pick_random_default_avatar
+from routes.characters import get_avatar_path as get_character_avatar_path
 
 personas_bp = Blueprint('personas', __name__)
 
@@ -203,7 +204,12 @@ def get_persona_characters(persona_id):
                ORDER BY c.id''',
             (persona_id,)
         ).fetchall()
-        return jsonify([dict(r) for r in rows])
+        result = []
+        for r in rows:
+            d = dict(r)
+            d['has_avatar'] = os.path.exists(get_character_avatar_path(d['id']))
+            result.append(d)
+        return jsonify(result)
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 

@@ -1,0 +1,156 @@
+/* ═══════════════════════════════════════════════════
+   ENTITY PICKER (searchable persona / character cards)
+═══════════════════════════════════════════════════ */
+.entity-picker-modal {
+  width: 100%;
+  max-width: calc(var(--sidebar-w) * 1.8);
+  min-width: 0;
+}
+
+.entity-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.entity-picker-search {
+  width: 100%;
+  padding: var(--space-2) var(--space-4);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  color: var(--text);
+  font-size: var(--text-sm);
+  transition:
+    border-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
+}
+
+.entity-picker-search:focus {
+  outline: none;
+  border-color: var(--gold-border);
+  box-shadow: 0 0 0 3px var(--gold-dim);
+}
+
+.entity-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: calc(var(--sidebar-w) * 1.4);
+  overflow-y: auto;
+  min-width: 0;
+}
+
+.entity-picker-card {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--dur) var(--ease),
+    background var(--dur) var(--ease);
+}
+
+.entity-picker-card:hover {
+  border-color: var(--gold-border);
+  background: var(--gold-dim);
+}
+
+.entity-picker-card:focus-visible {
+  outline: none;
+  border-color: var(--gold-border);
+  box-shadow: 0 0 0 3px var(--gold-dim);
+}
+
+.entity-picker-card.selected {
+  border-color: var(--gold);
+  background: var(--gold-dim);
+}
+
+.entity-picker-avatar {
+  width: var(--avatar-md);
+  height: var(--avatar-md);
+  flex-shrink: 0;
+  border-radius: var(--radius-full);
+  overflow: hidden;
+}
+
+.entity-picker-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.entity-picker-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.entity-picker-name {
+  font-size: var(--text-base);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.entity-picker-card:hover .entity-picker-name {
+  color: var(--gold-light);
+}
+
+.entity-picker-desc {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.entity-picker-desc:empty {
+  display: none;
+}
+
+.entity-picker-badge {
+  flex-shrink: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--gold-border);
+  border-radius: var(--radius-full);
+  background: var(--gold-dim);
+  color: var(--gold-light);
+  font-size: var(--text-xs);
+  letter-spacing: var(--tracking-wide);
+}
+
+/* New persona inline form (new-chat modal) */
+.entity-picker-newform {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.entity-picker-newform .field-input {
+  width: 100%;
+}
+
+.entity-picker-newrow {
+  margin-bottom: var(--space-3);
+}
+
+/* Connect buttons in the editors */
+.connect-picker-row {
+  display: flex;
+}

@@ -26,7 +26,7 @@ function personaAvatarImg(persona) {
     const src = persona.has_avatar
         ? personaAvatarUrl(persona.id)
         : personaDefaultAvatarUrl(persona.default_avatar);
-    return `<img src="${src}" alt="${persona.name}">`;
+    return `<img src="${escapeHtml(src)}" alt="${escapeHtml(persona.name)}">`;
 }
 
 let _pendingPersonaDefaultAvatar = null;
@@ -229,12 +229,9 @@ function deletePersona(id, event) {
 }
 
 // ── Подключение персон к персонажам (N:N) ──────────────────────────
-// Грубая первая версия: список подключённых персонажей рендерится прямо
-// в форме редактирования персоны (под описанием), с кнопкой отключить.
-// Подключение новой персоны к персонажу происходит из формы персонажа
-// (характерс-сторона), не отсюда — см. соответствующий блок в
-// characters.js/HTML, когда он появится. Здесь — только просмотр +
-// отключение с текущей стороны, раз юзер уже открыл конкретную персону.
+// Список подключённых персонажей рендерится в форме редактирования
+// персоны (под описанием): отключение — крестик на чипе, подключение —
+// кнопка "Connect character" с общим searchable picker (entityPicker.js).
 
 async function fetchPersonaCharacters(personaId) {
     const r = await fetch(`${BASE_URL}/persona/${personaId}/characters`);
@@ -258,9 +255,9 @@ async function renderPersonaConnectedCharacters(personaId) {
             return;
         }
         container.innerHTML = characters.map(c => `
-            <div class="connected-chip" data-character-id="${c.id}">
-                <span>${c.name}</span>
-                <button class="chip-remove-btn" onclick="disconnectPersonaFromCharacter(${personaId}, ${c.id})">×</button>
+            <div class="connected-chip" data-character-id="${Number(c.id)}">
+                <span>${escapeHtml(c.name)}</span>
+                <button class="chip-remove-btn" onclick="disconnectPersonaFromCharacter(${Number(personaId)}, ${Number(c.id)})">×</button>
             </div>
         `).join('');
     } catch (e) {
@@ -283,6 +280,39 @@ function disconnectPersonaFromCharacter(personaId, characterId) {
     }).catch(e => showCustomAlert('Error: ' + e));
 }
 
+async function connectCharacterToCurrentPersona() {
+    if (!editingPersonaId) {
+        showCustomAlert('Save the persona first, then connect characters to it.');
+        return;
+    }
+    const personaId = editingPersonaId;
+    try {
+        const [connected, allCharacters] = await Promise.all([
+            fetchPersonaCharacters(personaId),
+            fetchCharacters()
+        ]);
+        const connectedIds = new Set(connected.map(c => c.id));
+        openEntityPickerModal({
+            kind: 'character',
+            title: 'Connect character',
+            text: 'Pick a character to connect to this persona:',
+            items: allCharacters.filter(c => !connectedIds.has(c.id)),
+            emptyText: 'No more characters to connect',
+            onPick: character => {
+                connectPersonaToCharacter(personaId, character.id).then(data => {
+                    if (data.success) {
+                        renderPersonaConnectedCharacters(personaId);
+                    } else {
+                        showCustomAlert('Connect error');
+                    }
+                }).catch(e => showCustomAlert('Error: ' + e));
+            }
+        });
+    } catch (e) {
+        showCustomAlert('Error: ' + e);
+    }
+}
+
 function connectPersonaToCharacter(personaId, characterId) {
     return fetch(`${BASE_URL}/connect_persona`, {
         method: 'POST',
@@ -303,9 +333,9 @@ function renderPersonaCards(personas) {
                 <div class="character-card-avatar">
                     ${personaAvatarImg(persona)}
                 </div>
-                <div class="character-card-name">${persona.name}</div>
+                <div class="character-card-name">${escapeHtml(persona.name)}</div>
                 <div class="character-card-desc">
-                    ${(persona.description || '').slice(0, 60)}
+                    ${escapeHtml((persona.description || '').slice(0, 60))}
                 </div>
             </div>
             <div class="character-actions">

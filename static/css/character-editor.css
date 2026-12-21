@@ -993,6 +993,38 @@
   flex-direction: column;
   gap: var(--space-2);
   margin-top: var(--space-3);
+  width: 100%;
+  min-width: 0;
+}
+
+/* Flex children default to min-width:auto, so nowrap titles kept the whole
+   column wider than the clipped .view-container (New chat button and row
+   buttons cut off at the right edge). */
+#chatListView .view-body > * {
+  min-width: 0;
+}
+
+.chat-list-item-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.chat-list-rename-input {
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  background: var(--surface-2);
+  border: 1px solid var(--gold-border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-size: var(--text-base);
+}
+
+.chat-list-rename-input:focus {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--gold-dim);
 }
 
 .chat-list-item {
@@ -1143,51 +1175,6 @@
   width: auto;
   flex-shrink: 0;
   white-space: nowrap;
-}
-
-.persona-pick-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  max-height: calc(var(--sidebar-w) * 1.2);
-  overflow-y: auto;
-}
-
-.persona-pick-item {
-  padding: var(--space-3) var(--space-4);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  color: var(--text);
-  font-size: var(--text-base);
-  cursor: pointer;
-  transition:
-    border-color var(--dur) var(--ease),
-    background var(--dur) var(--ease),
-    color var(--dur) var(--ease);
-}
-
-.persona-pick-item > span {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.persona-pick-item:hover {
-  border-color: var(--gold-border);
-  background: var(--gold-dim);
-  color: var(--gold-light);
-}
-
-.persona-pick-item:focus-visible {
-  outline: none;
-  border-color: var(--gold-border);
-  box-shadow: 0 0 0 3px var(--gold-dim);
-}
-
-.persona-pick-item:active {
-  background: var(--surface-3);
 }
 
 /* ═══════════════════════════════════════════════════

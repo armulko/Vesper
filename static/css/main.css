@@ -7,6 +7,7 @@
 @import url('./chat.css');
 @import url('./forms.css');
 @import url('./character-editor.css');
+@import url('./entity-picker.css');
 @import url('./settings.css');
 @import url('./image-gen.css');
 @import url('./text-replace.css');

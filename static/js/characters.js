@@ -60,7 +60,7 @@ function characterAvatarImg(char) {
     const src = char.has_avatar
         ? avatarUrl(char.id)
         : defaultAvatarUrl(char.default_avatar);
-    return `<img src="${src}" alt="${char.name}">`;
+    return `<img src="${escapeHtml(src)}" alt="${escapeHtml(char.name)}">`;
 }
 
 function loadCharacterList() {
@@ -503,9 +503,9 @@ function renderCharacterCards(characters) {
                 <div class="character-card-avatar">
                     ${characterAvatarImg(char)}
                 </div>
-                <div class="character-card-name">${char.name}</div>
+                <div class="character-card-name">${escapeHtml(char.name)}</div>
                 <div class="character-card-desc">
-                    ${(char.description || '').slice(0, 60)}
+                    ${escapeHtml((char.description || '').slice(0, 60))}
                 </div>
             </div>
             <div class="character-actions">
@@ -863,7 +863,7 @@ async function loadCharacter(id, restoreView = 'chat', explicitChatId = null) {
         const src = character.has_avatar
             ? avatarUrl(character.id)
             : defaultAvatarUrl(character.default_avatar);
-        chatCharAvatar.innerHTML = `<img src="${src}" alt="${character.name}">`;
+        chatCharAvatar.innerHTML = `<img src="${escapeHtml(src)}" alt="${escapeHtml(character.name)}">`;
         chatCharAvatar.onclick = () => openAvatarModal(src);
     }
 
@@ -944,10 +944,8 @@ function clearChatHistory() {
 }
 
 // ── Подключение персон к персонажу (N:N), характерс-сторона ────────
-// Симметрично personas.js:renderPersonaConnectedCharacters, но здесь ещё
-// нужен способ ДОБАВИТЬ подключение (выбор из всех персон), а не только
-// смотреть/отключать уже подключённые — обычный select, без поиска, это
-// грубая версия.
+// Симметрично personas.js:renderPersonaConnectedCharacters. Подключение
+// новой персоны — через общий searchable picker (entityPicker.js).
 
 async function fetchCharacterPersonas(characterId) {
     const r = await fetch(`${BASE_URL}/character/${characterId}/personas`);
@@ -956,39 +954,26 @@ async function fetchCharacterPersonas(characterId) {
 
 async function renderCharacterConnectedPersonas(characterId) {
     const container = document.getElementById('characterConnectedPersonas');
-    const select = document.getElementById('connectPersonaSelect');
     if (!container) return;
 
     if (!characterId) {
         container.innerHTML = '';
-        if (select) select.innerHTML = '';
         return;
     }
 
     container.innerHTML = '<div class="loader-spinner"></div>';
     try {
-        const [connected, allPersonas] = await Promise.all([
-            fetchCharacterPersonas(characterId),
-            fetchPersonas()
-        ]);
+        const connected = await fetchCharacterPersonas(characterId);
 
         if (!connected.length) {
             container.innerHTML = '<div class="empty-state-small">No personas connected yet</div>';
         } else {
             container.innerHTML = connected.map(p => `
-                <div class="connected-chip" data-persona-id="${p.id}">
-                    <span>${p.name}</span>
-                    <button class="chip-remove-btn" onclick="disconnectCharacterFromPersona(${characterId}, ${p.id})">×</button>
+                <div class="connected-chip" data-persona-id="${Number(p.id)}">
+                    <span>${escapeHtml(p.name)}</span>
+                    <button class="chip-remove-btn" onclick="disconnectCharacterFromPersona(${Number(characterId)}, ${Number(p.id)})">×</button>
                 </div>
             `).join('');
-        }
-
-        if (select) {
-            const connectedIds = new Set(connected.map(p => p.id));
-            const selectable = allPersonas.filter(p => !connectedIds.has(p.id));
-            select.innerHTML = selectable.length
-                ? selectable.map(p => `<option value="${p.id}">${p.name}</option>`).join('')
-                : '<option value="" disabled selected>No more personas to connect</option>';
         }
     } catch (e) {
         console.error('Error loading connected personas:', e);
@@ -1010,24 +995,35 @@ function disconnectCharacterFromPersona(characterId, personaId) {
     }).catch(e => showCustomAlert('Error: ' + e));
 }
 
-function connectPersonaToCurrentCharacter() {
+async function connectPersonaToCurrentCharacter() {
     if (!editingCharacterId) {
         showCustomAlert('Save the character first, then connect personas to it.');
         return;
     }
-    const select = document.getElementById('connectPersonaSelect');
-    const personaId = select ? parseInt(select.value, 10) : null;
-    if (!personaId) return;
-
-    fetch(`${BASE_URL}/connect_persona`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ character_id: editingCharacterId, persona_id: personaId })
-    }).then(r => r.json()).then(data => {
-        if (data.success) {
-            renderCharacterConnectedPersonas(editingCharacterId);
-        } else {
-            showCustomAlert('Connect error');
-        }
-    }).catch(e => showCustomAlert('Error: ' + e));
+    const characterId = editingCharacterId;
+    try {
+        const [connected, allPersonas] = await Promise.all([
+            fetchCharacterPersonas(characterId),
+            fetchPersonas()
+        ]);
+        const connectedIds = new Set(connected.map(p => p.id));
+        openEntityPickerModal({
+            kind: 'persona',
+            title: 'Connect persona',
+            text: 'Pick a persona to connect to this character:',
+            items: allPersonas.filter(p => !connectedIds.has(p.id)),
+            emptyText: 'No more personas to connect',
+            onPick: persona => {
+                connectPersonaToCharacter(persona.id, characterId).then(data => {
+                    if (data.success) {
+                        renderCharacterConnectedPersonas(characterId);
+                    } else {
+                        showCustomAlert('Connect error');
+                    }
+                }).catch(e => showCustomAlert('Error: ' + e));
+            }
+        });
+    } catch (e) {
+        showCustomAlert('Error: ' + e);
+    }
 }

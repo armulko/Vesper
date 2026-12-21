@@ -1,5 +1,17 @@
 //ui.js
 
+// Escapes user-provided text (names, titles, descriptions) for safe use in
+// innerHTML — both element text and quoted attribute values.
+function escapeHtml(value) {
+    if (value === null || value === undefined) return '';
+    return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
 // Staggered up+fade reveal for a batch of grid cards (character/persona
 // lists) — same restart-reliability pattern as the chat message reveal in
 // chat.js (see _staggerMessageRows there for the full rationale): re-adding

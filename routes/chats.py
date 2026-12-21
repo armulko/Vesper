@@ -190,6 +190,39 @@ def rename_chat(chat_id):
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
+@chats_bp.route('/chat/<int:chat_id>/persona', methods=['PUT'])
+def set_chat_persona(chat_id):
+    """Меняет персону существующего чата. Заодно подключает персону к
+    персонажу чата (INSERT OR IGNORE) — инвариант: персона чата всегда
+    подключена к его персонажу."""
+    try:
+        data = request.json or {}
+        persona_id = data.get('persona_id')
+        if not isinstance(persona_id, int) or isinstance(persona_id, bool) or persona_id <= 0:
+            return jsonify({'success': False, 'error': 'persona_id required'}), 400
+
+        db = get_db()
+        chat = db.execute('SELECT id, character_id FROM chats WHERE id = ?', (chat_id,)).fetchone()
+        if not chat:
+            return jsonify({'success': False, 'error': 'chat not found'}), 404
+        persona = db.execute('SELECT id FROM personas WHERE id = ?', (persona_id,)).fetchone()
+        if not persona:
+            return jsonify({'success': False, 'error': 'persona not found'}), 404
+
+        db.execute(
+            'INSERT OR IGNORE INTO character_personas (character_id, persona_id) VALUES (?, ?)',
+            (chat['character_id'], persona_id)
+        )
+        db.execute(
+            "UPDATE chats SET persona_id = ?, updated_at = datetime('now') WHERE id = ?",
+            (persona_id, chat_id)
+        )
+        db.commit()
+        return jsonify({'success': True})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
 # --- История (main-ветка чата) --------------------------------------------
 # Совместимо по духу со старыми /get_chat_history, /save_chat_history,
 # /clear_chat_history из characters.py, но адресуется по chat_id, не
