@@ -255,6 +255,12 @@ function _staggerSettingsReveal() {
 
 function switchView(view) {
     closeSidebar();
+    // Leaving the lorebook editor with unsaved edits needs an explicit yes.
+    if (currentView === 'lorebookEditor' && view !== 'lorebookEditor'
+            && typeof confirmLeaveLorebookEditor === 'function'
+            && !confirmLeaveLorebookEditor(() => switchView(view))) {
+        return;
+    }
     document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
 
     const views = {
@@ -267,6 +273,7 @@ function switchView(view) {
         'modelSwitch':   { id: 'modelSwitchView',    tab: 5 },
         'lorebooks':     { id: 'lorebooksView',      tab: 6 },
         'textReplace':   { id: 'textReplaceView',    tab: 7 },
+        'lorebookEditor': { id: 'lorebookEditorView', tab: 6 },
     };
 
     const target = views[view];
@@ -319,7 +326,8 @@ function switchView(view) {
     }
 
     document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-    const navBtn = document.querySelector(`.nav-btn[data-view="${view}"]`);
+    const navView = view === 'lorebookEditor' ? 'lorebooks' : view;
+    const navBtn = document.querySelector(`.nav-btn[data-view="${navView}"]`);
     if (navBtn) navBtn.classList.add('active');
 
     if (view === 'load') {
@@ -330,7 +338,6 @@ function switchView(view) {
         editingPersonaId = null;
     } else if (view === 'lorebooks') {
         if (typeof loadLorebookList === 'function') loadLorebookList();
-        editingLorebookId = null;
     } else if (view === 'modelSwitch') {
         updateModelUI();
     } else if (view === 'create' && !editingCharacterId) {

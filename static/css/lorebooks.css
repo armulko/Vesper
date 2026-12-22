@@ -1,0 +1,239 @@
+/* ═══════════════════════════════════════════════════
+   LOREBOOKS
+   The list reuses the .chat-list-* styles (character-editor.css);
+   only the search spacing and the editor page live here.
+═══════════════════════════════════════════════════ */
+#lorebooksView .view-body,
+#lorebookEditorView .view-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+#lorebooksView .view-body > *,
+#lorebookEditorView .view-body > * {
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.lorebook-page {
+  width: 100%;
+  max-width: calc(var(--sidebar-w) * 5);
+  margin: 0 auto;
+  min-width: 0;
+}
+
+.lorebook-name-input {
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  font-family: var(--font-serif);
+  font-size: var(--text-2xl);
+  line-height: var(--leading-tight);
+  color: var(--text);
+}
+
+.lorebook-name-input:focus {
+  outline: none;
+  border-color: var(--gold-border);
+}
+
+.lorebook-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-md);
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.lorebook-btn:hover,
+.lorebook-btn:focus-visible {
+  border-color: var(--gold-border);
+  color: var(--text);
+}
+
+#lorebookSaveBtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.lorebook-settings,
+.lorebook-form-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.lorebook-depth {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-2);
+  font-size: var(--text-sm);
+}
+
+.lorebook-depth .field-input {
+  width: calc(var(--space-12) * 2);
+}
+
+/* Side by side while both fit, stacked otherwise. */
+.lorebook-panes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-4);
+}
+
+.lorebook-pane-list {
+  flex: 1 1 var(--sidebar-w);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.lorebook-pane-form {
+  flex: 999 1 calc(var(--sidebar-w) * 1.6);
+  min-width: 0;
+  padding: var(--space-4);
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+}
+
+.lorebook-entry-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: 60dvh;
+  overflow-y: auto;
+}
+
+.lorebook-entry {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-3);
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.lorebook-entry:hover {
+  background: var(--surface-2);
+}
+
+.lorebook-entry.selected,
+.lorebook-entry:focus-visible {
+  outline: none;
+  border-color: var(--gold-border);
+  background: var(--gold-dim);
+}
+
+.lorebook-entry.disabled {
+  opacity: 0.5;
+}
+
+.lorebook-form,
+.lorebook-advanced[open] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.lorebook-form[hidden] {
+  display: none;
+}
+
+.lorebook-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  background: var(--surface-2);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-md);
+}
+
+.lorebook-chips:focus-within {
+  border-color: var(--gold-border);
+}
+
+.lorebook-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--gold-border);
+  border-radius: var(--radius-full);
+  background: var(--gold-dim);
+  color: var(--gold-light);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.lorebook-chip button {
+  padding: 0 var(--space-1);
+  color: inherit;
+  cursor: pointer;
+}
+
+.lorebook-chip-input {
+  flex: 1;
+  min-width: calc(var(--space-12) * 3);
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+
+.lorebook-content {
+  min-height: calc(var(--space-12) * 5);
+  resize: vertical;
+}
+
+.lorebook-numbers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(calc(var(--space-12) * 3), 1fr));
+  align-items: end;
+  gap: var(--space-3);
+}
+
+.lorebook-advanced summary {
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+#lorebookNoEntry[hidden] {
+  display: none;
+}
+
+/* base.css strips native appearance from every input, checkboxes included. */
+#lorebookEditorView input[type="checkbox"] {
+  appearance: auto;
+  width: var(--space-4);
+  height: var(--space-4);
+}
+
+#lorebookEditorView .chat-list-heading {
+  min-width: var(--sidebar-w);
+}

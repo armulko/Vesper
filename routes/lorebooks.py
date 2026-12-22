@@ -20,11 +20,27 @@ def _entry_to_dict(row):
 def get_lorebooks():
     """Весь список лорбуков юзера — вкладка Лорбуков. Не фильтрует по
     shared/owner здесь: это полный список, фронт решает что показывать
-    (например 'мои' vs 'общедоступные' как табы над одним и тем же списком)."""
+    (например 'мои' vs 'общедоступные' как табы над одним и тем же списком).
+    Для карточек списка добавляет entry_count, character_count и keywords
+    (уникальные основные ключи, в порядке priority)."""
     try:
         db = get_db()
-        rows = db.execute('SELECT * FROM lorebooks ORDER BY id').fetchall()
-        return jsonify([dict(r) for r in rows])
+        rows = db.execute(
+            '''SELECT l.*,
+                      (SELECT COUNT(*) FROM lorebook_entries e
+                        WHERE e.lorebook_id = l.id) AS entry_count,
+                      (SELECT COUNT(*) FROM character_lorebooks cl
+                        WHERE cl.lorebook_id = l.id) AS character_count
+               FROM lorebooks l ORDER BY l.id'''
+        ).fetchall()
+        keywords = {}
+        for e in db.execute(
+            'SELECT lorebook_id, keys, secondary_keys FROM lorebook_entries ORDER BY priority DESC, id'
+        ):
+            # dict как упорядоченное множество
+            keywords.setdefault(e['lorebook_id'], {}).update(
+                dict.fromkeys(str(k) for k in _entry_to_dict(e)['keys']))
+        return jsonify([dict(r, keywords=list(keywords.get(r['id'], {}))) for r in rows])
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 

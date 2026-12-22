@@ -110,6 +110,8 @@ async function updateTokenCount() {
 const MOBILE_ONLY_VIEWS = ['load', 'loadPersona'];
 
 function _sanitizeRestoredView(view) {
+    // The editor's draft does not survive a reload — restore to the list.
+    if (view === 'lorebookEditor') return 'lorebooks';
     const isDesktop = window.matchMedia('(min-width: 768px)').matches;
     if (isDesktop && MOBILE_ONLY_VIEWS.includes(view)) {
         return 'chat';
