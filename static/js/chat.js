@@ -22,14 +22,6 @@ function parseMarkdown(text) {
         .replace(/\n/g, '<br>')
 }
 
-// Same blank-line collapsing rule as parseMarkdown, applied to the raw text
-// before it's pushed into chatHistory/saved — so what's stored on disk is
-// already clean and parseMarkdown's \n{2,} replace becomes a no-op on
-// reload instead of doing real work every render.
-function normalizeStreamedText(text) {
-    return text.trim().replace(/\n{2,}/g, '\n');
-}
-
 function isScrolledToBottom() {
     const threshold = 50;
     return chatMessages.scrollHeight - chatMessages.scrollTop - chatMessages.clientHeight < threshold;
@@ -520,7 +512,9 @@ function buildCharacterCardBlock(charData) {
     return block;
 }
 
-async function streamChatResponse(botMsgIndex, existingContent = null) {
+// Request body for /chat, built from the current chatHistory.
+// On regeneration the reply being replaced is sent as empty.
+function _buildChatRequest(regenerate = false) {
     let systemPrompt = '';
     if (currentCharacter) {
         // Card's own custom system_prompt (if the creator wrote one) leads —
@@ -543,10 +537,11 @@ async function streamChatResponse(botMsgIndex, existingContent = null) {
 
     const historyCopy = chatHistory
     .filter(msg => !msg.isArchived)
-    .map(msg => {
-        const text = (msg.versions && msg.activeVersion !== undefined)
+    .map((msg, i, all) => {
+        let text = (msg.versions && msg.activeVersion !== undefined)
             ? msg.versions[msg.activeVersion]
             : msg.text;
+        if (regenerate && i === all.length - 1) text = '';
         return { ...msg, text };
     });
 
@@ -567,49 +562,132 @@ async function streamChatResponse(botMsgIndex, existingContent = null) {
         conversationHistory += `${msg.isUser ? personaName : characterName}: ${msg.text}\n`;
     });
 
-    const sendBtn = document.getElementById('sendBtn');
-    const stopBtn = document.getElementById('stopBtn');
+    const postHistoryInstructions = currentCharacter?.post_history_instructions?.trim() || '';
+    return {
+        chatId: currentChatId,
+        systemPrompt, conversationHistory, personaName, characterName,
+        oocCommand, characterNotes: _characterNotes, postHistoryInstructions,
+        characterId: currentCharacter?.id ?? null,
+        regenerate,
+    };
+}
 
-    sendBtn.classList.add('hidden');
-    stopBtn.classList.remove('hidden');
-    
-    let fullText = '';
-    let botMessageContent = null;
+// ─── Reply generation ────────────────────────────────────────────
+// The server generates and saves the reply; the page only watches. While it
+// does, abortController is set. Aborting it detaches this page from the
+// stream — generation goes on until stopGeneration().
 
-    if (!existingContent) {
+function _beginStream() {
+    abortController?.abort();
+    abortController = new AbortController();
+    document.getElementById('sendBtn').classList.add('hidden');
+    document.getElementById('stopBtn').classList.remove('hidden');
+    return abortController;
+}
+
+function _detachStream() {
+    if (abortController) abortController.abort();
+    abortController = null;
+    document.getElementById('sendBtn').classList.remove('hidden');
+    document.getElementById('stopBtn').classList.add('hidden');
+}
+
+function _postStop(chatId) {
+    fetch(`${BASE_URL}/chat/stop/${chatId}`, { method: 'POST' })
+        .catch(error => console.error('Error stopping generation:', error));
+}
+
+function stopGeneration() {
+    if (!abortController) return;
+    // Remembered in case the server hasn't registered the job yet.
+    abortController.stopRequested = true;
+    _postStop(currentChatId);
+}
+
+function _showReplyError(message) {
+    const body = addMessage('', false);
+    body.innerHTML = '<div class="error-text"></div>';
+    body.firstChild.textContent = `ERR: ${message}`;
+    body.closest('.message').classList.add('error');
+}
+
+function _restoreInput(text) {
+    const userInput = document.getElementById('userInput');
+    userInput.value = text;
+    userInput.style.height = 'auto';
+    const maxHeight = parseFloat(getComputedStyle(userInput).maxHeight);
+    userInput.style.height = Math.min(userInput.scrollHeight, maxHeight) + 'px';
+    userInput.focus();
+    _scheduleDraftSave();
+}
+
+// Stopped before a single token: treat the send as cancelled — pull the
+// unanswered user message out of history and hand its text back to the input.
+function _cancelSend() {
+    const last = chatHistory[chatHistory.length - 1];
+    if (!last?.isUser) return;
+    chatHistory.pop();
+    saveChatHistory();
+    reloadChat();
+    _restoreInput(last.text);
+}
+
+async function streamChatResponse(controller, request, botMsgIndex, existingContent = null) {
+    let botMessageContent = existingContent;
+    if (!botMessageContent) {
         botMessageContent = addMessage('', false, botMsgIndex);
         botMessageContent.innerHTML = '<span></span><span></span><span></span>';
         botMessageContent.classList.add('loading');
-    } else {
-        botMessageContent = existingContent;
     }
-    
-    abortController = new AbortController();
 
+    if (controller.stopRequested) {
+        _detachStream();
+        reloadChat();
+        if (!request.regenerate) _cancelSend();
+        return;
+    }
+
+    let response;
     try {
-        const postHistoryInstructions = currentCharacter?.post_history_instructions?.trim() || '';
-
-        const response = await fetch(`${BASE_URL}/chat`, {
+        response = await fetch(`${BASE_URL}/chat`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                systemPrompt, conversationHistory, personaName, characterName,
-                oocCommand, characterNotes: _characterNotes, postHistoryInstructions,
-                characterId: currentCharacter?.id ?? null,
-            }),
-            signal: abortController.signal
+            body: JSON.stringify(request)
         });
+        if (!response.ok) {
+            const data = await response.json().catch(() => ({}));
+            throw new Error(data.error || 'Server error');
+        }
+    } catch (error) {
+        if (controller.signal.aborted) return;
+        _detachStream();
+        if (request.regenerate) reloadChat();
+        else botMessageContent.closest('.message').remove();
+        _showReplyError(error.message);
+        return;
+    }
 
-        if (!response.ok) throw new Error('Server error');
+    if (controller.stopRequested) _postStop(request.chatId);
+    await _followReply(controller, response, request.chatId, botMessageContent, request.regenerate);
+}
 
-        botMessageContent.classList.remove('loading');
-        botMessageContent.innerHTML = '';
+// Renders a job's SSE stream (which starts from the first token), then takes
+// the saved history from the server.
+async function _followReply(controller, response, chatId, botMessageContent, regenerate) {
+    if (controller.signal.aborted) {
+        response.body.cancel();
+        return;
+    }
+    const reader = response.body.getReader();
+    controller.signal.addEventListener('abort', () => reader.cancel());
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let fullText = '';
+    let msgBody = null;
+    let result = null;  // the final done/error event
 
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-
-        while (true) {
+    try {
+        while (!result) {
             const { done, value } = await reader.read();
             if (done) break;
 
@@ -619,101 +697,82 @@ async function streamChatResponse(botMsgIndex, existingContent = null) {
 
             for (const line of lines) {
                 if (!line.startsWith('data: ')) continue;
-                try {
-                    const data = JSON.parse(line.slice(6));
-                    if (data.error) throw new Error(data.error);
-                    if (data.done) break;
-                    if (data.token) {
-                        fullText += data.token;
-
-                        let msgBody = botMessageContent.querySelector('.msg-body-stream');
-                            if (!msgBody) {
-                                msgBody = document.createElement('div');
-                                msgBody.className = 'msg-body msg-body-stream';
-                                botMessageContent.appendChild(msgBody);
-                            }
-                        renderStreamChunk(msgBody, fullText);
+                const data = JSON.parse(line.slice(6));
+                if (data.done || data.error) result = data;
+                if (data.token) {
+                    if (!msgBody) {
+                        botMessageContent.classList.remove('loading');
+                        botMessageContent.innerHTML = '';
+                        msgBody = document.createElement('div');
+                        msgBody.className = 'msg-body msg-body-stream';
+                        botMessageContent.appendChild(msgBody);
                     }
-                } catch(e) { console.error('Parse error:', line, e); }
+                    fullText += data.token;
+                    renderStreamChunk(msgBody, fullText);
+                }
             }
         }
     } catch (error) {
-        if (!fullText.trim() && botMessageContent) {
-            const msgElement = botMessageContent.closest('.message');
-            if (msgElement) msgElement.remove();
-        }
-        if (error.name === 'AbortError') {
-            if (fullText.trim()) {
-                const normalized = normalizeStreamedText(fullText);
-                const lastMsg = chatHistory[chatHistory.length - 1];
-                if (!lastMsg.isUser && lastMsg.versions) {
-                    lastMsg.versions[lastMsg.activeVersion] = normalized;
-                    lastMsg.text = normalized;
-                } else {
-                    chatHistory.push({ text: normalized, isUser: false });
-                }
-                saveChatHistory();
-                reloadChat();
-            } else {
-                // Not a single token arrived before the abort. If the last
-                // thing sitting in history is now a dangling user message
-                // with no reply, treat the whole send as cancelled: pull it
-                // back out of history and hand the text back to the input
-                // instead of leaving an orphaned message the user has to
-                // manually delete and retype.
-                const last = chatHistory[chatHistory.length - 1];
-                if (last && last.isUser) {
-                    chatHistory.pop();
-                    saveChatHistory();
-                    reloadChat();
-                    const userInput = document.getElementById('userInput');
-                    if (userInput) {
-                        userInput.value = last.text;
-                        userInput.style.height = 'auto';
-                        const maxHeight = parseFloat(getComputedStyle(userInput).maxHeight);
-                        const newHeight = Math.min(userInput.scrollHeight, maxHeight);
-                        userInput.style.height = newHeight + 'px';
-                        userInput.focus();
-                        _scheduleDraftSave();
-                    }
-                }
-            }
-        } else {
-            if (botMessageContent) {
-                botMessageContent.classList.remove('loading');
-                botMessageContent.innerHTML = `<div class="error-text">ERR: Connection interrupted or server error</div>`;
-                botMessageContent.closest('.message').classList.add('error');
-            } else {
-                const errorBody = addMessage('ERR: Connection to server interrupted...', false);
-                errorBody.closest('.message').classList.add('error');
-            }
-        }
-        sendBtn.classList.remove('hidden');
-        stopBtn.classList.add('hidden');
-        abortController = null;
-        return;
+        console.error('Stream error:', error);
     }
 
-    if (fullText.trim()) {
-        const normalized = normalizeStreamedText(fullText);
-        const lastMsg = chatHistory[chatHistory.length - 1];
-        if (!lastMsg.isUser && lastMsg.versions) {
-            lastMsg.versions[lastMsg.activeVersion] = normalized;
-            lastMsg.text = normalized;
-        } else {
-            chatHistory.push({ text: normalized, isUser: false });
-        }
-        saveChatHistory();
-        reloadChat();
+    if (controller.signal.aborted) return;
+
+    // Connection lost, generation may still be running: reattach.
+    if (!result) {
+        _detachStream();
+        return _resyncChat(chatId);
     }
 
-    updateTokenCount();
-    sendBtn.classList.remove('hidden');
-    stopBtn.classList.add('hidden');
-    abortController = null;
+    let history = null;
+    try {
+        history = await fetchChatHistory(chatId);
+    } catch (error) {
+        console.error('Error loading history:', error);
+    }
+    if (controller.signal.aborted) return;
+    _detachStream();
+    if (currentChatId !== chatId) return;
+    if (!Array.isArray(history)) return _showReplyError('Could not load the reply');
+
+    chatHistory = history;
+    reloadChat();
+    if (result.error) _showReplyError(result.error);
+    else if (result.stopped && !regenerate && !fullText.trim()) _cancelSend();
+}
+
+// Picks up a generation that is already running for the chat that was just opened.
+async function attachToReply(chatId, job) {
+    const controller = _beginStream();
+    const row = document.querySelector(`#chatMessagesInner [data-message-index="${job.index}"]`);
+    const botMessageContent = row?.querySelector('.message-body-container') || addMessage('', false);
+    botMessageContent.innerHTML = '<span></span><span></span><span></span>';
+    botMessageContent.classList.add('loading');
+
+    let response = null;
+    try {
+        response = await fetch(`${BASE_URL}/chat/stream/${chatId}`);
+    } catch (error) {
+        console.error('Error reattaching:', error);
+    }
+    if (controller.signal.aborted) return;
+    if (!response?.ok) {
+        _detachStream();
+        // 404: it finished in the meantime, so the saved history is complete.
+        if (response?.status === 404) return _resyncChat(chatId);
+        return _showReplyError('Connection to server interrupted');
+    }
+    await _followReply(controller, response, chatId, botMessageContent, job.regenerate);
+}
+
+// Reloads the open chat from the server (and reattaches if it's generating).
+async function _resyncChat(chatId) {
+    if (currentChatId !== chatId || !currentCharacter) return;
+    await loadCharacter(currentCharacter.id, currentView, chatId);
 }
 
 async function sendMessage() {
+    if (abortController) return;
     const userInput = document.getElementById('userInput');
     const message = userInput.value.trim();
     if (!message) return;
@@ -735,24 +794,48 @@ async function sendMessage() {
     _clearDraft();
 
     const botIndex = chatHistory.length;
-    await streamChatResponse(botIndex);
+    const controller = _beginStream();
+    const request = _buildChatRequest();
+    // The server needs the user message saved before it starts the reply.
+    if (!await saveChatHistory()) {
+        if (controller.signal.aborted) {
+            if (currentChatId === request.chatId) _restoreInput(message);
+            return;
+        }
+        _detachStream();
+        chatHistory.pop();
+        reloadChat();
+        _restoreInput(message);
+        _showReplyError('Could not save the message');
+        return;
+    }
+    if (controller.signal.aborted) {
+        // Switched chats while saving: still generate, the server keeps the reply.
+        fetch(`${BASE_URL}/chat`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(request)
+        }).then(r => r.body?.cancel()).catch(error => console.error(error));
+        return;
+    }
+    await streamChatResponse(controller, request, botIndex);
 }
 
 async function regenerateMessage(index) {
-    if (index === 0) return;
+    if (abortController || index === 0) return;
 
     const userMessage = chatHistory[index - 1];
     if (!userMessage?.isUser) return;
 
-    const botMsg = chatHistory[index];
-    if (!botMsg.versions) {
-        botMsg.versions = [botMsg.text];
-        botMsg.activeVersion = 0;
+    const controller = _beginStream();
+    // The server adds the new version to the message as it is saved now.
+    const saved = await saveChatHistory();
+    if (controller.signal.aborted) return;
+    if (!saved) {
+        _detachStream();
+        _showReplyError('Could not save the chat');
+        return;
     }
-
-    botMsg.versions.push('');
-    botMsg.activeVersion = botMsg.versions.length - 1;
-    botMsg.text = '';
 
     const existingDiv = document.querySelector(`[data-message-index="${index}"]`);
     let bodyContainer = null;
@@ -765,7 +848,7 @@ async function regenerateMessage(index) {
         }
     }
 
-    await streamChatResponse(index, bodyContainer);
+    await streamChatResponse(controller, _buildChatRequest(true), index, bodyContainer);
 }
 
 function buildSuggestSystemPrompt() {

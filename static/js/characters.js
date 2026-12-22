@@ -807,6 +807,7 @@ async function loadCharacter(id, restoreView = 'chat', explicitChatId = null) {
     const emptyState = document.getElementById('chatEmptyState');
     if (emptyState) emptyState.innerHTML = '';
     if (typeof _flushDraft === 'function') _flushDraft();
+    _detachStream();
 
     let character, chat;
     try {
@@ -854,6 +855,8 @@ async function loadCharacter(id, restoreView = 'chat', explicitChatId = null) {
         }
     }
 
+    // Status before history: if no job is running, the history read after is final.
+    const job = await fetch(`${BASE_URL}/chat/status/${chat.id}`).then(r => r.json()).catch(() => null);
     const history = await fetchChatHistory(chat.id);
     chatHistory = history || [];
     if (typeof loadDraftIntoInput === 'function') loadDraftIntoInput();
@@ -906,7 +909,7 @@ async function loadCharacter(id, restoreView = 'chat', explicitChatId = null) {
             } else if (chatHistory.length === 1 && character.first_mes) {
                 firstMsg.text = fillPlaceholders(character.first_mes);
             }
-            saveChatHistory();
+            if (!job?.running) saveChatHistory();
         }
         chatHistory.forEach((msg, index) => {
             addMessage(msg.text, msg.isUser, index);
@@ -926,23 +929,39 @@ async function loadCharacter(id, restoreView = 'chat', explicitChatId = null) {
     switchView(restoreView);
     updateTokenCount();
     saveAppState();
+    if (job?.running) attachToReply(chat.id, job);
 }
 
 // saveChatHistory/clearChatHistory теперь бьют по currentChatId, не по
 // character_id — notes и history оба переехали на уровень чата.
+// Resolves to true once saved.
 function saveChatHistory() {
-    if (!currentChatId) return;
-    fetch(`${BASE_URL}/save_chat_history/${currentChatId}`, {
+    const chatId = currentChatId;
+    if (!chatId) return Promise.resolve(false);
+    return fetch(`${BASE_URL}/save_chat_history/${chatId}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ history: chatHistory })
-    }).catch(error => console.error('Error saving history:', error));
+    }).then(async response => {
+        if (response.status === 409) {
+            showCustomAlert('A reply is still being generated, the change was not saved.');
+            await _resyncChat(chatId);
+        }
+        return response.ok;
+    }).catch(error => {
+        console.error('Error saving history:', error);
+        return false;
+    });
 }
 
 function clearChatHistory() {
     if (!currentChatId) return;
     fetch(`${BASE_URL}/clear_chat_history/${currentChatId}`, { method: 'POST' })
-        .then(() => { chatHistory = []; reloadChat(); })
+        .then(response => {
+            if (!response.ok) return showCustomAlert('Could not clear the history');
+            chatHistory = [];
+            reloadChat();
+        })
         .catch(error => console.error('Error clearing history:', error));
 }
 

@@ -1,8 +1,21 @@
 import json
+from functools import wraps
 from flask import Blueprint, request, jsonify
 from db import get_db
+import jobs
 
 chats_bp = Blueprint('chats', __name__)
+
+
+def _unless_generating(view):
+    """409 while a reply is being generated, so history writes can't overwrite it."""
+    @wraps(view)
+    def wrapper(chat_id):
+        with jobs.lock:
+            if jobs.get(chat_id):
+                return jsonify({'success': False, 'error': 'A reply is still being generated'}), 409
+            return view(chat_id)
+    return wrapper
 
 
 def _row_to_dict(row):
@@ -239,6 +252,7 @@ def get_chat_history(chat_id):
 
 
 @chats_bp.route('/save_chat_history/<int:chat_id>', methods=['POST'])
+@_unless_generating
 def save_chat_history(chat_id):
     """Сохраняет историю целиком в конкретную ветку — тот же контракт, что
     был у старого save_chat_history (фронт шлёт полный массив, не дельту),
@@ -304,6 +318,7 @@ def save_chat_history(chat_id):
 
 
 @chats_bp.route('/clear_chat_history/<int:chat_id>', methods=['POST'])
+@_unless_generating
 def clear_chat_history(chat_id):
     try:
         db = get_db()

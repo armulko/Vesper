@@ -38,9 +38,7 @@ function applyReplace() {
 // ─── Events ────────────────────────────────────────────
 sendBtn.addEventListener('click', sendMessage);
 
-stopBtn.addEventListener('click', () => {
-    if (abortController) abortController.abort();
-});
+stopBtn.addEventListener('click', stopGeneration);
 
 userInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)) {

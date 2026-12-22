@@ -1,10 +1,13 @@
 import json
 import re
+import time
 import requests
 from flask import Blueprint, request, jsonify, Response, stream_with_context
 from model_logic.model_manager import get_llm, llm_lock
 from settings import cfg, get_active_llm_cfg
-from db import get_db
+from db import get_db, connect, db_path
+from routes.chats import _get_or_create_main_fork
+import jobs
 import threading
 
 chat_bp = Blueprint('chat', __name__)
@@ -227,12 +230,8 @@ def build_prompt(system_block, lines, char_name, ooc_command=None, post_history_
         char_name=char_name
     )
 
-@chat_bp.route('/chat', methods=['POST'])
-def chat():
-    if not get_llm():
-        return jsonify({'error': 'LLM model not loaded'}), 400
-
-    data = request.json
+def _prepare_generation(data):
+    """Builds (payload, llm_cfg, token_count) from the /chat request body."""
     system_prompt = data.get('systemPrompt', '')
     conversation_history = data.get('conversationHistory', '')
     char_name = data.get('characterName', 'AI')
@@ -244,9 +243,6 @@ def chat():
     # не шлёт (или это ещё старый клиент), лорбук просто не сканируется,
     # остальной прompt собирается как раньше.
     character_id = data.get('characterId')
-
-    if not conversation_history:
-        return jsonify({'error': 'Empty history'}), 400
 
     system_prompt = replace_placeholders(system_prompt, char_name, user_name)
     system_block = build_system_prompt(system_prompt)
@@ -284,74 +280,265 @@ def chat():
                                         character_notes, lorebook_before, lorebook_after)
             token_count = count_tokens_text(full_prompt)
 
-    def generate():
-        llm_cfg = get_active_llm_cfg()
-        acquired = llm_lock.acquire(timeout=llm_cfg.get('lock_acquire_timeout', 10))
+    t = llm_cfg.get('chat_template', {})
+    payload = {
+        "prompt": full_prompt,
+        "n_predict": llm_cfg.get('max_answer_tokens', 300),
+        "temperature": cfg('generation', 'TEMPERATURE'),
+        "top_p": cfg('generation', 'TOP_P'),
+        "top_k": cfg('generation', 'TOP_K'),
+        "repeat_penalty": cfg('generation', 'REPEAT_PENALTY'),
+        "frequency_penalty": cfg('generation', 'FREQUENCY_PENALTY'),
+        "presence_penalty": cfg('generation', 'PRESENCE_PENALTY'),
+        "stop": t.get('stop_tokens', []) + [f"\n{user_name}:", f"\n{char_name}:"],
+        "stream": True
+    }
+    return payload, llm_cfg, token_count, f"{cfg('system', 'LLAMA_SERVER_URL')}/completion"
+
+
+def _llama_tokens(url, payload, timeout_sec, cancel=None):
+    """Yields reply tokens from llama-server until it stops or `cancel` is set."""
+    last_activity = time.time()
+    with requests.post(url, json=payload, stream=True, timeout=timeout_sec) as resp:
+        if resp.status_code != 200:
+            raise RuntimeError(f'Generation server error: {resp.status_code}')
+        for line in resp.iter_lines():
+            if cancel is not None and cancel.is_set():
+                return
+            # Check for a hang timeout without spawning new threads
+            if time.time() - last_activity > timeout_sec:
+                raise TimeoutError("Generation hung")
+            if not line:
+                continue
+            last_activity = time.time()  # Reset the timer upon receiving data
+            line = line.decode("utf-8")
+            if not line.startswith("data: "):
+                continue
+            data_str = line[6:].strip()
+            if data_str == "[DONE]":  # Exit safely if the server sent an end-of-stream marker
+                return
+            try:
+                chunk = json.loads(data_str)
+            except json.JSONDecodeError:
+                continue
+            token = chunk.get("content", "")
+            if token:
+                yield token
+            if chunk.get("stop"):
+                return
+
+
+def _sse(data):
+    return f"data: {json.dumps(data)}\n\n"
+
+
+# --- Background generation --------------------------------------------------
+# A chat reply is produced by a thread that doesn't depend on the client
+# connection; the SSE response only reads the in-memory job.
+
+FLUSH_INTERVAL = 1.0
+
+
+class _ReplyWriter:
+    """Writes the partial reply to the DB. The row (or, on regeneration, the
+    new version) is created on the first non-empty write, so a generation that
+    produced nothing leaves the history untouched."""
+
+    def __init__(self, path, chat_id, fork_id, message_id):
+        self.path = path
+        self.chat_id = chat_id
+        self.fork_id = fork_id
+        self.message_id = message_id    # None until a new reply row exists
+        self.version = None             # index of our version on regeneration
+        self.regenerate = message_id is not None
+
+    def write(self, text):
+        """Returns False if the target was deleted."""
+        text = re.sub(r'\n{2,}', '\n', text.strip())
+        if not text:
+            return True
+        conn = connect(self.path)
+        try:
+            with conn:
+                if self.message_id is None:
+                    if not conn.execute('SELECT 1 FROM forks WHERE id = ?', (self.fork_id,)).fetchone():
+                        return False
+                    self.message_id = conn.execute(
+                        '''INSERT INTO messages (fork_id, seq, text, is_user, raw)
+                           SELECT ?, COALESCE(MAX(seq), -1) + 1, ?, 0, ?
+                             FROM messages WHERE fork_id = ?''',
+                        (self.fork_id, text, json.dumps({'text': text, 'isUser': False}, ensure_ascii=False),
+                         self.fork_id)
+                    ).lastrowid
+                else:
+                    row = conn.execute('SELECT text, versions, raw FROM messages WHERE id = ?',
+                                       (self.message_id,)).fetchone()
+                    if not row:
+                        return False
+                    raw = json.loads(row['raw'] or '{}')
+                    versions, active = None, 0
+                    if self.regenerate:
+                        versions = json.loads(row['versions']) if row['versions'] else [row['text']]
+                        if self.version is None:
+                            self.version = len(versions)
+                            versions.append(text)
+                        versions[self.version] = text
+                        active = self.version
+                        raw.update(versions=versions, activeVersion=active)
+                    raw['text'] = text
+                    conn.execute(
+                        'UPDATE messages SET text = ?, versions = ?, active_version = ?, raw = ? WHERE id = ?',
+                        (text, json.dumps(versions, ensure_ascii=False) if versions else None, active,
+                         json.dumps(raw, ensure_ascii=False), self.message_id))
+                conn.execute("UPDATE chats SET updated_at = datetime('now') WHERE id = ?", (self.chat_id,))
+            return True
+        finally:
+            conn.close()
+
+
+def _run_job(job, writer, url, payload, llm_cfg):
+    acquired = False
+    try:
+        # Wait in short steps so Stop also works while another request holds the model.
+        deadline = time.time() + llm_cfg.get('lock_acquire_timeout', 10)
+        while not job.cancel.is_set():
+            acquired = llm_lock.acquire(timeout=0.1)
+            if acquired:
+                break
+            if time.time() > deadline:
+                raise RuntimeError('Model is busy, try again')
         if not acquired:
-            yield f"data: {json.dumps({'error': 'Model is busy, try again'})}\n\n"
             return
 
-        import time
-        timeout_sec = llm_cfg.get('generation_timeout', 20)
-        last_activity = time.time()  # Record the start time
-
+        flushed_at = 0
+        for token in _llama_tokens(url, payload, llm_cfg.get('generation_timeout', 20), job.cancel):
+            with job.cond:
+                job.text += token
+                job.cond.notify_all()
+            if time.time() - flushed_at >= FLUSH_INTERVAL:
+                if not writer.write(job.text):
+                    return
+                flushed_at = time.time()
+    except Exception as e:
+        job.error = str(e)
+    finally:
         try:
-            t = llm_cfg.get('chat_template', {})
-            stop_tokens = t.get('stop_tokens', []) + [f"\n{user_name}:", f"\n{char_name}:"]
-            payload = {
-                "prompt": full_prompt,
-                "n_predict": llm_cfg.get('max_answer_tokens', 300),
-                "temperature": cfg('generation', 'TEMPERATURE'),
-                "top_p": cfg('generation', 'TOP_P'),
-                "top_k": cfg('generation', 'TOP_K'),
-                "repeat_penalty": cfg('generation', 'REPEAT_PENALTY'),
-                "frequency_penalty": cfg('generation', 'FREQUENCY_PENALTY'),
-                "presence_penalty": cfg('generation', 'PRESENCE_PENALTY'),
-                "stop": stop_tokens,
-                "stream": True
-            }
-            with requests.post(
-                f"{cfg('system', 'LLAMA_SERVER_URL')}/completion",
-                json=payload,
-                stream=True,
-                timeout=timeout_sec
-            ) as resp:
-                for line in resp.iter_lines():
-                    # Check for a hang timeout without spawning new threads
-                    if time.time() - last_activity > timeout_sec:
-                        raise TimeoutError("Generation hung")
-
-                    if not line:
-                        continue
-                    
-                    last_activity = time.time()  # Reset the timer upon receiving data
-                    line = line.decode("utf-8")
-                    
-                    if line.startswith("data: "):
-                        data_str = line[6:].strip()
-                        if data_str == "[DONE]":  # Exit safely if the server sent an end-of-stream marker
-                            break
-                        
-                        try:
-                            chunk = json.loads(data_str)
-                        except json.JSONDecodeError:
-                            continue
-                            
-                        token = chunk.get("content", "")
-                        if token:
-                            yield f"data: {json.dumps({'token': token})}\n\n"
-                        if chunk.get("stop"):
-                            yield f"data: {json.dumps({'done': True, 'token_count': token_count})}\n\n"
-                            break
-
-        except TimeoutError as e:
-            yield f"data: {json.dumps({'error': str(e)})}\n\n"
+            writer.write(job.text)  # keeps the partial reply after Stop or an error
         except Exception as e:
-            yield f"data: {json.dumps({'error': str(e)})}\n\n"
+            job.error = job.error or f'Could not save the reply: {e}'
+        finally:
+            if acquired:
+                llm_lock.release()
+            jobs.finish(job)
+
+
+def _read_job(job):
+    """SSE view of a job from the beginning. Closing it doesn't affect the job."""
+    yield ": connected\n\n"  # sends the response headers right away
+    sent = 0
+    while True:
+        with job.cond:
+            job.cond.wait_for(lambda: len(job.text) > sent or job.finished, timeout=15)
+            chunk, finished = job.text[sent:], job.finished
+        if chunk:
+            sent += len(chunk)
+            yield _sse({'token': chunk})
+        elif not finished:
+            yield ": keepalive\n\n"
+        if finished:
+            break
+    if job.error:
+        yield _sse({'error': job.error})
+    else:
+        yield _sse({'done': True, 'token_count': job.token_count, 'stopped': job.cancel.is_set()})
+
+
+def _event_stream(generator):
+    return Response(stream_with_context(generator), mimetype='text/event-stream')
+
+
+def _start_job(chat_id, data):
+    regenerate = bool(data.get('regenerate'))
+    with jobs.lock:  # no save can slip in between reading the history and registering
+        if jobs.get(chat_id):
+            return jsonify({'error': 'A reply is already being generated for this chat'}), 409
+        db = get_db()
+        if not db.execute('SELECT id FROM chats WHERE id = ?', (chat_id,)).fetchone():
+            return jsonify({'error': 'chat not found'}), 404
+        fork_id = _get_or_create_main_fork(db, chat_id)
+        rows = db.execute('SELECT id, is_user, is_summary FROM messages WHERE fork_id = ? ORDER BY seq',
+                          (fork_id,)).fetchall()
+        message_id = None
+        if regenerate:
+            if not rows or rows[-1]['is_user'] or rows[-1]['is_summary']:
+                return jsonify({'error': 'No reply to regenerate'}), 400
+            message_id = rows[-1]['id']
+        job = jobs.Job(chat_id, regenerate, len(rows) - 1 if regenerate else len(rows))
+        jobs.add(job)
+
+    try:
+        payload, llm_cfg, job.token_count, url = _prepare_generation(data)
+        writer = _ReplyWriter(db_path(), chat_id, fork_id, message_id)
+        threading.Thread(target=_run_job, args=(job, writer, url, payload, llm_cfg), daemon=True).start()
+    except BaseException:
+        jobs.finish(job)
+        raise
+    return _event_stream(_read_job(job))
+
+
+@chat_bp.route('/chat', methods=['POST'])
+def chat():
+    if not get_llm():
+        return jsonify({'error': 'LLM model not loaded'}), 400
+
+    data = request.json
+    if not data.get('conversationHistory'):
+        return jsonify({'error': 'Empty history'}), 400
+
+    if data.get('chatId') is not None:
+        return _start_job(int(data['chatId']), data)
+
+    # No chatId (message suggestion): nothing to save, generation follows the connection.
+    payload, llm_cfg, token_count, url = _prepare_generation(data)
+
+    def generate():
+        if not llm_lock.acquire(timeout=llm_cfg.get('lock_acquire_timeout', 10)):
+            yield _sse({'error': 'Model is busy, try again'})
+            return
+        try:
+            for token in _llama_tokens(url, payload, llm_cfg.get('generation_timeout', 20)):
+                yield _sse({'token': token})
+            yield _sse({'done': True, 'token_count': token_count})
+        except Exception as e:
+            yield _sse({'error': str(e)})
         finally:
             llm_lock.release()
 
-    return Response(stream_with_context(generate()), mimetype='text/event-stream')
+    return _event_stream(generate())
+
+
+@chat_bp.route('/chat/status/<int:chat_id>', methods=['GET'])
+def chat_status(chat_id):
+    job = jobs.get(chat_id)
+    if not job:
+        return jsonify({'running': False})
+    return jsonify({'running': True, 'regenerate': job.regenerate, 'index': job.index})
+
+
+@chat_bp.route('/chat/stream/<int:chat_id>', methods=['GET'])
+def chat_stream(chat_id):
+    job = jobs.get(chat_id)
+    if not job:
+        return jsonify({'error': 'No generation is running'}), 404
+    return _event_stream(_read_job(job))
+
+
+@chat_bp.route('/chat/stop/<int:chat_id>', methods=['POST'])
+def chat_stop(chat_id):
+    job = jobs.get(chat_id)
+    if job:
+        job.cancel.set()
+    return jsonify({'success': True, 'running': job is not None})
 
 
 @chat_bp.route('/count_tokens', methods=['POST'])
