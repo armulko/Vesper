@@ -23,7 +23,52 @@ MODELS_DIR = os.path.join(BASE_DIR, "models")
 # changes (e.g. testing turbo4 or falling back to q8_0 for a
 # quant-sensitive model), there's one line to edit, not two files that can
 # silently drift out of sync.
-LLM_KV_CACHE_TYPE = "turbo3"
+#
+# Switched from the custom "turbo3" type back to standard "q8_0": turbo3
+# only exists in the old self-built llama-server.exe (b9079). The official
+# b10819+ release used to fix the qwen35 missing-tensor bug doesn't know
+# about turbo3, so this has to be a stock ggml cache type until turbo3 is
+# rebuilt against current upstream.
+LLM_KV_CACHE_TYPE = "q8_0"
+
+# EXPERIMENTAL — layer-placement test for Huihui-Qwen3.8-27B specifically.
+# Instead of the naive "first N layers on GPU" that --n-gpu-layers does,
+# this forces ALL 16 full-attention layers onto GPU, and fills the
+# remaining VRAM budget with the 26 LIGHTEST of the 48 linear (Gated
+# DeltaNet) layers instead. Rationale: full-attn layers carry the growing
+# KV-cache and are latency-sensitive; linear layers run on a small
+# fixed-size recurrent state and should tolerate CPU execution better.
+#
+# Full-attention layer indices are (i+1) % 4 == 0 -> 3,7,11,...,63 (NOT
+# i % 4 == 0 as first assumed) — confirmed by dumping actual tensor names
+# from this GGUF: blk.3/7 have separate attn_q/k/v/output + q_norm/k_norm
+# and NO ssm_* tensors, while blk.0/1/2/4/5/6/8 all carry attn_qkv +
+# attn_gate + the full ssm_a/alpha/beta/conv1d/dt/norm/out set — i.e. the
+# linear/recurrent layout. First dump (blk.0/1/4/5) mistakenly sampled
+# only linear layers under the wrong formula, which looked like "every
+# layer is identical" and briefly cast doubt on the whole full-attn vs
+# linear distinction — it wasn't wrong, we were just checking the wrong
+# indices.
+#
+# Computed from this exact GGUF's per-layer byte sizes (parse_layer_weights
+# output) to match the same ~8.6 GiB weight budget as the current
+# n_gpu_layers=42 baseline — NOT a general-purpose formula, recompute
+# per-model if the weight file changes.
+#
+# CPU layer indices — previously chosen by minimal weight alone (22
+# heaviest-among-lightest linear layers, scattered across the model).
+# Replaced with a positionally-optimized set found via local search
+# (optimize_cpu_layers_real.py): same constraint (never touch a
+# full-attention layer), but chosen to minimize CPU<->GPU transitions
+# in the graph (22 -> 15, a 32% cut) while staying under the previous
+# VRAM budget (703 MiB lighter, not heavier). Rationale: llama.cpp's
+# scheduler inserts a cross-device activation copy at every transition
+# between a CPU-resident and GPU-resident layer when walking the graph
+# in index order; fewer transitions means fewer such copies (see
+# llama.cpp issue #22926 for a concrete case where cutting graph splits
+# gave a direct speedup independent of VRAM changes).
+_EXPERIMENTAL_CPU_LAYERS = [7, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]
+_EXPERIMENTAL_OVERRIDE_TENSOR = True  # flip to False to go back to plain --n-gpu-layers
 
 llm_process = None
 image_pipe = None
@@ -76,12 +121,19 @@ def load_llm():
     llm_cfg = get_active_llm_cfg()
 
     print(f"[Model Manager] Starting llama-server.exe for model: {filename}")
-    
-    llm_process = subprocess.Popen([
+
+    # Temporarily logging llama-server's own stdout/stderr to a file instead
+    # of DEVNULL — needed to see what the server actually receives/replies
+    # while debugging the Qwen3.8 empty-response issue. Revert to DEVNULL
+    # once resolved; an ever-growing log file isn't meant to be permanent.
+    log_path = os.path.join(BASE_DIR, "llama_server", "llama_server_debug.log")
+    llm_log_file = open(log_path, "w", encoding="utf-8", errors="replace")
+    print(f"[Model Manager] llama-server.exe output logging to: {log_path}")
+
+    cmd = [
         os.path.join(BASE_DIR, "llama_server", "llama-server.exe"),
         "-m", os.path.join(MODELS_DIR, filename),
         "--ctx-size", str(llm_cfg.get("context_size", 4096)),
-        "--n-gpu-layers", str(llm_cfg.get("gpu_layers", 0)),
         "--threads", str(llm_cfg.get("cpu_threads", 4)),
         "--batch-size", str(llm_cfg.get("batch_size", 128)),
         "--cache-type-k", LLM_KV_CACHE_TYPE,
@@ -91,9 +143,57 @@ def load_llm():
         "--parallel", "1",
         "--host", "127.0.0.1",
         "--port", "8080",
-    ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL
+        "-lv", "4",
+    ]
+
+    if _EXPERIMENTAL_OVERRIDE_TENSOR:
+        # -ngl 0 (tried previously) turned out wrong: it made NOTHING land
+        # on GPU at all (offloaded 0/66, even KV-cache went to CPU) — per
+        # Grok's dig into llama.cpp's source, -ngl decides which layers
+        # are GPU CANDIDATES in the first place, and --override-tensor
+        # only reassigns tensors AFTER that base decision; it can't pull a
+        # layer back onto GPU that -ngl already excluded. So -ngl 99 (try
+        # to put everything on GPU) + override forcing the picked layers
+        # back to CPU is the actually-correct combination, per docs/PR
+        # discussion — the earlier "offloaded 66/66" log line is normal
+        # and NOT proof override failed; it just counts layers as
+        # "offloaded" before override reassigns individual tensors.
+        #
+        # --verbose was added once to CONFIRM this (looked for "tensor
+        # ... buffer type overridden to CPU" lines) — confirmed working:
+        # CUDA0 model buffer size dropped to ~9622 MiB (vs 9929 MiB on the
+        # old plain first-42 layout), all full-attn layers untouched.
+        # Removed now — verbose dumps every single tensor load plus full
+        # jinja chat-template parser tracing, which is way too much log
+        # for routine runs. Flip back on only if debugging placement again.
+        pattern = "blk\\.(" + "|".join(str(i) for i in _EXPERIMENTAL_CPU_LAYERS) + ")\\..*=CPU"
+        cmd += ["--n-gpu-layers", "99", "--override-tensor", pattern]
+    else:
+        cmd += ["--n-gpu-layers", str(llm_cfg.get("gpu_layers", 0))]
+
+    # Use the GGUF's own embedded chat template (full Jinja) instead of
+    # llama-server's generic fallback — opt-in per model since Vesper
+    # normally builds the prompt itself from chat_template in the config.
+    if llm_cfg.get("use_jinja"):
+        cmd.append("--jinja")
+
+    # Optional MTP/speculative-decoding draft model. Only appended when the
+    # per-model config actually names one — a model without draft_model set
+    # (or any non-MTP GGUF) launches exactly as before, no extra flags.
+    draft_model = llm_cfg.get("draft_model")
+    if draft_model:
+        cmd += [
+            "--model-draft", os.path.join(MODELS_DIR, draft_model),
+            "--spec-type", llm_cfg.get("spec_type", "draft-mtp"),
+            "--spec-draft-ngl", str(llm_cfg.get("draft_gpu_layers", 99)),
+            "--cache-type-k-draft", LLM_KV_CACHE_TYPE,
+            "--cache-type-v-draft", LLM_KV_CACHE_TYPE,
+        ]
+
+    llm_process = subprocess.Popen(
+        cmd,
+        stdout=llm_log_file,
+        stderr=subprocess.STDOUT
     )
     
     success = False

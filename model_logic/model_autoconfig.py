@@ -399,7 +399,7 @@ def autodetect_llm_cfg(gguf_path, vram_free_gb=None, default_context_size=4096,
     # --- Building the resulting config ---
     cfg = {
         "context_size": context_size,
-        "max_answer_tokens": 300,
+        "max_answer_tokens": 3000,
         "gpu_layers": gpu_layers,
         "cpu_threads": os.cpu_count() or 4,
         "batch_size": batch_size,
