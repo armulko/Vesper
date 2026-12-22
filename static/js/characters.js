@@ -903,7 +903,7 @@ async function loadCharacter(id, restoreView = 'chat', explicitChatId = null) {
                 firstMsg.rawVersions = rawVersions;
                 firstMsg.activeVersion = matchedIndex >= 0 ? matchedIndex : 0;
                 firstMsg.text = versions[firstMsg.activeVersion];
-            } else if (character.first_mes) {
+            } else if (chatHistory.length === 1 && character.first_mes) {
                 firstMsg.text = fillPlaceholders(character.first_mes);
             }
             saveChatHistory();
