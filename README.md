@@ -13,7 +13,7 @@ Hybrid: lightweight Flask backend coordinates UI/state, orchestrates heavy AI mo
 ### 1. System Components
 
 - **Client (Browser/SPA):** Pure JS (`state.js`, `chat.js`, `ui.js`, etc). Manages UI state, renders DOM, consumes SSE streams. Talks to backend via Fetch + SSE.
-- **Server (Flask):** Entry `app.py`, routes in `routes/` (incl. `routes/default_avatars.py`), coordinator `model_manager.py`. Acts as API gateway, reads/writes character/chat JSON, controls AI model lifecycle, manages OS processes + CUDA context.
+- **Server (Flask):** Entry `app.py`, routes in `routes/` (incl. `routes/default_avatars.py`), coordinator `model_manager.py`. Acts as API gateway, reads/writes all app data through SQLite (`db.py` → `data/vesper.db`), runs chat generation as background jobs (`jobs.py`), controls AI model lifecycle, manages OS processes + CUDA context.
 - **AI Model Layer (isolated VRAM):**
   - *Text (LLM):* separate child process `llama-server.exe`, default `127.0.0.1:8080`, but address is configurable via `LLAMA_SERVER_URL` (`system` section of `data/settings.json`, editable from settings UI) — not hardcoded, doesn't have to be local.
   - *Image:* SDXL pipeline loaded directly into CUDA via PyTorch/`diffusers`.
@@ -30,12 +30,16 @@ Fully independent processes — selecting/unloading one never touches the other.
 
 ### 3. Request Flow (message → response)
 
-1. **Initiation:** user clicks send in `chat.js` → input disabled, local message added to DOM, POST to `/chat`.
-2. **Routing:** `routes/chat.py` substitutes `{{char}}`/`{{user}}` placeholders, acquires thread-safe `llm_lock`.
-3. **Proxying:** Flask streams request to `llama-server.exe`'s `/completion`, using `LLAMA_SERVER_URL` from settings.
-4. **Streaming (backend):** tokens forwarded to client as SSE (`text/event-stream`).
-5. **Rendering (client):** `renderStreamChunk()` in `chat.js` intercepts each token; char-by-char parser checks for italic markers (`*`) and OOC commands (`/cmd`), prevents HTML tags breaking mid-token. `appendTextNode()` collapses runs of blank lines live via a `lastWasBr` flag, so multiple empty lines never render even mid-stream.
-6. **Completion:** on `done` flag, `llm_lock` released. Text run through `normalizeStreamedText()` (trim + collapse `\n{2,}` → `\n`) before being saved to `histories/<id>.json` — clean, not raw. Token counter updates, UI unlocks.
+Generation is **server-side**: the reply is produced and saved by a background job, not tied to the browser connection. Closing the tab or reloading doesn't lose the reply (see Persistence below).
+
+1. **Initiation:** user clicks send in `chat.js` → input disabled, local message added to DOM, POST to `/chat` with `chatId` + `conversationHistory`. `routes/chat.py` checks the LLM is loaded, then `_start_job()` runs under `jobs.lock`: returns **409** if a reply is already being generated for that chat, **404** if the chat doesn't exist, otherwise registers a `Job` (`jobs.py`) and reserves the reply's position in the history.
+2. **Generation:** `_run_job()` runs in a daemon thread. It acquires the global `llm_lock` (polling in 0.1s steps, so Stop still works while waiting; gives up after `lock_acquire_timeout` with "Model is busy"), then streams tokens from `llama-server.exe`'s `/completion` (`LLAMA_SERVER_URL` from settings) into `job.text`. `{{char}}`/`{{user}}` placeholders are substituted and the prompt is built in `_prepare_generation()` before the job starts.
+3. **Persistence:** `_ReplyWriter` writes the partial reply to the `messages` table at most every `FLUSH_INTERVAL` (1s), and always once more when the job ends — on completion, Stop, or error. A partial reply survives Stop, an error, or a closed tab.
+4. **Streaming (client):** `/chat` returns an SSE stream (`text/event-stream`) of `{token}` events, then `{done, token_count, stopped}` or `{error}`. The stream is a view of the job, not the job itself: closing it doesn't stop generation. A client can re-attach with `GET /chat/stream/<chat_id>` (replays from the start), and `GET /chat/status/<chat_id>` reports whether a job is running. `characters.js` checks status when a chat loads, so a reply still in progress is picked up after reload.
+5. **Stop:** `POST /chat/stop/<chat_id>` sets the job's cancel event; the partial reply is kept.
+6. **Completion:** the job is unregistered from `jobs.py` *before* waiters are woken, so once a client sees `finished`, the chat accepts history saves again. `llm_lock` is released in the job's `finally`. Token counter updates, UI unlocks.
+
+Suggestion requests (`/chat` without `chatId`) have no chat to save to, so they stay a plain streaming request holding `llm_lock` for the connection's lifetime.
 
 ### 3.1. Configurable OOC Templates (`routes/chat.py`, `settings.json`)
 
@@ -44,6 +48,46 @@ Character notes and `/cmd` OOC commands are both injected as an OOC-style `[SYST
 - `data/settings.json` → `prompts.NOTES_TEMPLATE` / `prompts.OOC_TEMPLATE` — each a string containing a `{{content}}` placeholder (single-brace `{content}` also accepted as a fallback, for templates written before this switch).
 - `build_prompt()` in `routes/chat.py` fills the template via `_fill_content_template()` — plain string `.replace()`, not `str.format()` (Python's `.format()` treats `{{` as an escaped literal brace rather than a placeholder, so it can't substitute into a `{{content}}`-style template).
 - Settings UI (`settings.js`) validates both fields live: a `{content}`/`{{content}}` background highlight tracks the tag's position inside the textarea (measured via an invisible cloned `<div>` overlay, not a real DOM change to the textarea itself — keeps native undo/redo, caret placement, and text selection intact), a small marker floats near it, and hovering either the marker or the highlighted tag itself shows a custom tooltip explaining what the tag does. If the tag is missing from either field, Save is disabled (dimmed, `pointer-events: none`) until it's restored — checked live on every keystroke, not just on click.
+
+### 3.2. Storage (SQLite — `db.py`, `migration.py`)
+
+Characters, personas, chats, messages, notes, and lorebooks live in one SQLite file, `data/vesper.db` (see [Data](#data-data)). The JSON/txt files from the earlier design are no longer read by the app.
+
+- **`db.py`** — connections and schema only, no business logic. One connection per Flask request (stored on `flask.g`, closed on teardown); foreign keys on, WAL journal, 10s busy timeout. Routes run their own SQL through `get_db()`.
+- **Schema version** lives in `PRAGMA user_version` (currently `1`). `init_db()` creates the v1 schema on an empty database and refuses anything else. A DB with `user_version 0` that already has tables is treated as an obsolete pre-versioning file: startup fails with `DBVersionError` and the user must move it aside. There is deliberately no upgrade code. `init_app()` runs this check at startup so a bad DB fails fast.
+- **Tables:** `characters`, `personas`, `character_personas` (which personas are connected to which character), `chats` (character + persona fixed at creation), `forks` (each chat has a `main` fork; forks can have a parent), `messages` (per fork, ordered by `seq`, with regen `versions`/`raw_versions`/`active_version`, `is_archived`, `is_summary`), `lorebooks`, `lorebook_entries`, `character_lorebooks`. Columns that hold structured data (`alternate_greetings`, `tags`, `extensions`, `keys`, `versions`) are JSON text. The `raw` columns keep the full original record including unknown fields, so round-trips don't drop data.
+- **`migration.py`** — one-shot importer from the legacy files:
+
+  ```
+  python migration.py [--data-dir DIR] [--dry-run]
+  ```
+
+  Reads `characters.json`, `personas.json`, `app_state.json`, `histories/<id>.json`, `notes/<id>.txt`, and the avatars under `avatars/`. It never writes, renames, or deletes those sources. It writes only `vesper.db` (+ `-wal`/`-shm`) and, for records that had to get a *new* id, a copy of their avatar under the new id (existing files are never overwritten).
+  - **Repeatable:** every migrated character/persona carries a deterministic `source_key` (UNIQUE). Rows whose key already exists are skipped, never changed.
+  - **All-or-nothing:** all inserts run in one transaction; any error rolls everything back.
+  - **`--dry-run`** runs everything, then rolls back, and copies no files.
+  - **Verification:** it re-reads the result at the end. The exit code is non-zero on error or failed verification.
+- **Tests:** `python -m unittest discover tests` — covers the migration, chat routes, lorebook routes, and chat generation (`tests/test_migration.py`, `test_chats_routes.py`, `test_lorebooks_routes.py`, `test_chat_generation.py`).
+
+### 3.3. Characters, Chats, Forks, and Personas
+
+- **Chats are per character + persona.** `POST /create_chat` binds a chat to a character and one of that character's connected personas. The persona is fixed at creation and doesn't change afterward. Personas are connected to characters through `character_personas` (`/connect_persona`, `/disconnect_persona`), and the new-chat picker lists all personas, connected ones first. Picking an unconnected persona connects it to the character.
+- **Chat list:** `GET /character/<id>/chats` returns each chat with a message count and last-message preview, both counted on the main fork with summaries excluded; the preview is truncated to 140 chars (`LAST_MESSAGE_MAX`). Chats can be renamed (`PUT /rename_chat/<id>`) and deleted (`DELETE /delete_chat/<id>`, cascades to forks and messages).
+- **Forks** (`routes/forks.py`) are alternate branches of a chat's history. `POST /create_fork` copies messages up to a point into a new fork with `parent_fork_id` set; `GET /fork/<id>/history` reads one. Generation and saves always target the chat's main fork (`_get_or_create_main_fork`). There is no forks UI yet; only the backend routes exist.
+- **History saves are guarded by the job registry.** `POST /save_chat_history/<id>` and `POST /clear_chat_history/<id>` refuse while a reply is being generated for that chat (`_unless_generating`), so an edit can't race the job writing the reply. Regenerated replies keep their earlier versions (`versions`/`active_version`) so the swipe control still works after reload.
+- **Notes:** per-chat notes are stored in `chats.notes` (`GET /get_notes/<chat_id>`, `POST /save_notes/<chat_id>`). The notes text is sent with each generation request as `characterNotes`, and `build_prompt()` injects it through the `NOTES_TEMPLATE` (see [Configurable OOC Templates](#31-configurable-ooc-templates-routeschatpy-settingsjson)).
+- **Persona avatars and default avatars** follow the same rules as characters: real avatars at `data/avatars/personas/<id>.jpg`, default-avatar filename in `personas.default_avatar`, assigned once (see [Default Avatar System](#default-avatar-system-routesdefault_avatarspy)).
+- **Frontend:** `chats.js` (chat list and create/rename/delete), `entityPicker.js` (searchable picker modal, used by the characters, personas, and chats screens to connect or choose entities), `personas.js` (persona CRUD).
+
+### 3.4. Lorebooks (`routes/lorebooks.py`, `routes/chat.py`)
+
+Keyword-triggered world info, injected into the prompt when its keys appear in recent chat.
+
+- **Data model:** a lorebook has `scan_depth` (how many recent lines to scan), `is_shared`, and an `auto_created_for_character_id`. Its entries have `keys`, optional `secondary_keys`, `content`, `enabled`, `priority`, `case_sensitive`, `position` (`before_char` / `after_char` / `at_depth`), and an optional per-entry `token_budget`. A lorebook is attached to a character through `character_lorebooks` (`/connect_lorebook`, `/disconnect_lorebook`). Shared lorebooks can be attached to many characters.
+- **Auto-creation on PNG import:** if an imported chara-card PNG carries a `character_book`, the importer returns it as `raw_character_book` and the frontend calls `POST /import_lorebook_from_character`. That creates a lorebook with `auto_created_for_character_id` set and connects it to the character. Users can attach more lorebooks on top.
+- **Scanning (`scan_lorebooks()`):** collects every lorebook attached to the character. The scan window is the largest `scan_depth` among them, applied to the tail of the chat. Enabled entries are checked in `priority DESC, id` order, and key matching respects each entry's `case_sensitive` flag (`_entry_triggers` / `_key_matches`). `before_char` and `at_depth` entries go into the before-character block, and `after_char` entries go into the after-character block.
+- **Token budget:** each triggered entry costs its own `token_budget` if set, otherwise its token count. The total across all entries is capped by `prompts.LOREBOOK_TOKEN_BUDGET` in `settings.json` (`0` means no cap). Entries that would exceed the cap are skipped, not truncated.
+- **Frontend:** the lorebook screens live in `lorebooks.js`.
 
 ### 4. Frontend Model-State Flags
 
@@ -123,17 +167,22 @@ Split into `_modals.html`, `_navigation.html`, `_chat.html`, `_forms.html`, `_to
 4. `layoutFix.js` — keyboard-layout-aware search correction; see [Keyboard Layout Search Correction](#keyboard-layout-search-correction-staticjslayoutfixjs). Must load before `characters.js`/`personas.js` — both call `_getLayoutVariants` from inside their fuzzy-search filters.
 5. `characters.js` — CRUD + caching for AI characters.
 6. `personas.js` — CRUD for user personas.
-7. `imageGen.js` — streaming image gen + gallery.
-8. `chat.js` — message dispatch, streaming, token counting (core only, post-2nd-refactor).
-9. `chatSummary.js` — summarization: per-message, meta-summarize, browser modal, unarchive. Split from `chat.js`.
-10. `chatNotes.js` — character notes panel. Split from `chat.js`.
-11. `chatDraft.js` — Telegram-style draft persistence. Split from `chat.js`.
-12. `scrollBounce.js` — rubber-band overscroll, loaded after chat.js family (needs `#chatMessagesInner`).
-13. `modelManager.js` — model loading/switching UI + per-model config modal. Split from old `main.js`.
-14. `textReplace.js` — find/replace view. Split from old `main.js`.
-14. `tokenCounter.js` — character-form token counters (exact via `/count_field_tokens`, debounced, length/4 fallback). Split from an inline `<script>` in `index.html`.
-15. `settings.js` — syncs param form with `data/settings.json`; owns `shutdownPC()`.
-16. `app.js` — orchestrator: global DOM refs, `saveAppState`, token bar, view-restoration guard, `DOMContentLoaded` init. What's left of old `main.js`, kept "load last" position.
+7. `entityPicker.js` — shared searchable picker (`renderEntityPicker`, `openEntityPickerModal`) for connecting characters/personas and choosing a persona for a new chat.
+8. `chats.js` — chat list and create/rename/delete, per character.
+9. `lorebooks.js` — lorebook screens.
+10. `imageGen.js` — streaming image gen + gallery.
+11. `chat.js` — message dispatch, streaming, token counting (core only, post-2nd-refactor).
+12. `chatSummary.js` — summarization: per-message, meta-summarize, browser modal, unarchive. Split from `chat.js`. Also defines `renderStreamChunk()`, which `chat.js` uses while streaming.
+13. `chatNotes.js` — per-chat notes panel. Split from `chat.js`.
+14. `chatDraft.js` — Telegram-style draft persistence. Split from `chat.js`.
+15. `scrollBounce.js` — rubber-band overscroll, loaded after chat.js family (needs `#chatMessagesInner`).
+16. `modelManager.js` — model loading/switching UI + per-model config modal. Split from old `main.js`.
+17. `textReplace.js` — find/replace view. Split from old `main.js`.
+18. `tokenCounter.js` — character-form token counters (exact via `/count_field_tokens`, debounced, length/4 fallback). Split from an inline `<script>` in `index.html`.
+19. `settings.js` — syncs param form with `data/settings.json`; owns `shutdownPC()`.
+20. `app.js` — orchestrator: global DOM refs, `saveAppState`, token bar, view-restoration guard, `DOMContentLoaded` init. What's left of old `main.js`, kept "load last" position.
+
+The order above matches the `<script>` tags in `templates/index.html`, which is the authoritative list.
 
 **2nd great refactoring:** `main.js` (700 lines) and `chat.js` (1200+ lines) had become dumping grounds, split by domain into files above. Two quirks moved worth noting: the `paste` listener (routes clipboard images to avatar generator) and `suggestBtn` click listener both moved from `main.js` into the tail of `chat.js` (chat-input-adjacent, not bootstrap).
 
@@ -177,16 +226,15 @@ Persona CRUD, mirrors `characters.js` patterns, reuses its fuzzy-search utilitie
 ---
 
 ## Data (`data/`)
-- `characters.json` — character list; `vesper` object carries `draft` (unsent input, see `/save_draft/<id>`) and `default_avatar` alongside `id`/`has_avatar`.
-- `personas.json` — persona list; same `default_avatar` field but root-level (no `vesper` wrapper).
+- `characters.json` / `personas.json` — **legacy**. Not read by the app any more; they are the input for `migration.py` (see [3.2](#32-storage-sqlite--dbpy-migrationpy)). Character and persona records now live in `vesper.db`, including the unsent-input `draft` (`/save_draft/<id>`) and `default_avatar`.
+- `avatars/characters/<id>.jpg`, `avatars/personas/<id>.jpg` — real uploaded/generated avatars, named by the database id.
 - `avatars/default/` — fixed SVG pool (`1.svg`–`5.svg`), served via `GET /default_avatar/<filename>`.
 - `app_state.json` — last active character/persona/open tab.
-- `settings.json` — grouped by section: `system` (incl. `LLAMA_SERVER_URL`, `INACTIVITY_TIMEOUT_HOURS`), `generation` (incl. `DEFAULT_CONTEXT_SIZE`), `prompts` (incl. `NOTES_TEMPLATE`/`OOC_TEMPLATE`, see [Configurable OOC Templates](#31-configurable-ooc-templates-routeschatpy-settingsjson)), `models` (selected filenames). `LLAMA_SERVER_URL` lives under `system` not `models` despite the name, so it's reachable from the settings UI.
+- `settings.json` — grouped by section: `system` (incl. `LLAMA_SERVER_URL`, `INACTIVITY_TIMEOUT_HOURS`), `generation` (incl. `DEFAULT_CONTEXT_SIZE`), `prompts` (incl. `NOTES_TEMPLATE`/`OOC_TEMPLATE`, see [Configurable OOC Templates](#31-configurable-ooc-templates-routeschatpy-settingsjson), and `LOREBOOK_TOKEN_BUDGET`, see [3.4](#34-lorebooks-routeslorebooksPy-routeschatpy)), `models` (selected filenames). `LLAMA_SERVER_URL` lives under `system` not `models` despite the name, so it's reachable from the settings UI.
 - `model_configs.json` — per-model config, keyed by filename, validated via `model_autoconfig.validate_model_cfg`, auto-populated via `autodetect_llm_cfg` when missing/broken.
 - `model_layer_cache.json` — cached per-layer GGUF tensor sizes, keyed by absolute file path; invalidated on size/mtime change (`layer_weight_cache.py`, see Layer-Fitting Algorithm).
 - `vesper.db` — SQLite (WAL, schema version in `PRAGMA user_version`; schema lives in `db.py`): characters, personas, chats/forks/messages, notes, lorebooks. `histories/` and `notes/` below are legacy sources, imported once by `python migration.py [--data-dir D] [--dry-run]` (repeatable, never modifies sources). Tests: `python -m unittest discover tests`.
-- `histories/<id>.json` — chat history per character.
-- `notes/<id>.txt` — persistent notes per character. Injected near the end of the prompt (alongside `ooc_command`, not in `system_block`) via a user-configurable OOC-style template — see [Configurable OOC Templates](#configurable-ooc-templates-routeschatpy-settingsjson) below.
+- `histories/<id>.json`, `notes/<id>.txt` — **legacy**, per-character chat history and notes. Imported once by `migration.py`; the app now reads chat messages from the `messages` table and notes from `chats.notes`. Notes are still injected near the end of the prompt (not in `system_block`) through the user-configurable template — see [Configurable OOC Templates](#31-configurable-ooc-templates-routeschatpy-settingsjson).
 - `keyboard_layouts.json` — position-indexed keyboard layout tables for search autocorrection; see [Keyboard Layout Search Correction](#keyboard-layout-search-correction-staticjslayoutfixjs). Lives outside `static/`, deliberately not open-served wholesale — `routes/data_files.py` whitelists it by filename rather than exposing the whole `data/` directory (which also holds `settings.json`).
 
 ---
@@ -221,7 +269,7 @@ Persona CRUD, mirrors `characters.js` patterns, reuses its fuzzy-search utilitie
 
 ### Default Avatar System (`routes/default_avatars.py`)
 Replaces the old "no image → random emoji" placeholder with a fixed pool of 5 generic SVGs, assigned **once, permanently**.
-- **Assigned once at first save** (`ensure_default_avatar()`, called from save/update character/persona — no-op if already set, so edits never reassign). `get_characters`/`get_personas` backfill it on read for older records (batched write). Never re-picked, including when a real avatar is uploaded/removed — standing fallback, not conditional on `has_avatar`. Lives at `vesper.default_avatar` for characters, root-level `default_avatar` for personas. `update_persona` explicitly carries the existing value forward before its full-object overwrite (frontend doesn't send this field, would wipe it otherwise).
+- **Assigned once, at insert** — `save_character` / `save_persona` pick it with `pick_random_default_avatar()` and write it into the `default_avatar` column of `characters` / `personas`. `update_character` / `update_persona` leave that column out of their SET list, so edits never reassign it. Never re-picked, including when a real avatar is uploaded/removed — standing fallback, not conditional on `has_avatar`.
 - **Preview matches saved value** — `GET /list_default_avatars` lets the frontend pick + preview a filename, sends that exact filename with save (avoids frontend/backend independently rolling different picks).
 - **Serving:** `GET /default_avatar/<filename>` in its own blueprint (`default_avatars_bp`), serves `mimetype='image/svg+xml'` explicitly (unlike real-upload avatar routes, hardcoded to `image/jpeg`). `get_default_avatar_path()` rejects anything not a bare `.svg` filename inside `DEFAULT_AVATARS_DIR`.
 - **Frontend fallback chain:** real avatar → default SVG → nothing else. Old `randomEmoji()`/`.avatar-emoji` fallback removed from every render path.
@@ -246,12 +294,16 @@ Character/persona search tolerates the classic "typed in the wrong keyboard layo
 - Debounced at the search-input level (not in this file) — `layoutFix.js` only controls how many *layout pairs* get tried per call, not how often the call itself fires.
 
 
+### Chat Markdown (`chat.js`)
+
 `chat.js`'s `parseMarkdown` started with only `*italic*`; extended to cover the common RP/chat markdown set. **Regex order matters and is not arbitrary:**
 1. `> quote` (line-based, `^>\s?(.+)$\n?` with `/gm`) — resolved first, before `\n`→`<br>` conversion, so `^`/`$` anchor on real newlines. The trailing `\n?` in the match is deliberate: `.markdown-quote` is `display:block`, which already forces its own line break — leaving the following `\n` unconsumed would've converted to an extra `<br>` *after* the block, while the `<br>` *before* it gets visually absorbed by the block's own line-start (browsers don't render the two symmetrically). Consuming the trailing newline in the replacement is what makes the spacing above/below the quote look even instead of doubled on one side.
 2. `***bold italic***` before `**bold**` — a plain two-pass bold-then-italic order mishandles triple asterisks (bold's lazy `.+?` doesn't stop where you'd expect inside `***x***`); needs its own explicit rule, output as nested `<strong><em>`.
 3. `**bold**`, then `~~strikethrough~~`, then leftover single `*italic*` last, so it doesn't consume asterisks that belong to a wider pair already been replaced.
 - **Colors:** `.markdown-quote` and the new `.markdown-bold-italic` both use `--gold-light`/`--gold-border` rather than `--text-2` (which is what `.markdown-italic` uses) — `--text-2` reads too close to `--violet` (already owned by `.ooc-cmd`) and to normal message text at a glance, gold gives both new styles a distinct, non-competing identity.
 
+
+### Decorative Background Pattern (`static/js/bgPattern.js`)
 
 Field of faceted low-poly "crystal" motifs, generated once per page load, drifting/spinning behind every `.view`. Purely decorative (`aria-hidden`, `pointer-events:none`).
 - **JS generation, not CSS `background-image`** — tiled images mechanically repeat; real irregularity needs randomized placement. Builds one large `<svg>` at `DOMContentLoaded` (deferred one `requestAnimationFrame`), never touched again — not a per-frame generator.
@@ -277,8 +329,12 @@ Cosmetic spring-back on scroll/swipe past chat log edges. Self-contained, doesn'
 Full flat index. Files with a dedicated writeup elsewhere in this doc link back instead of repeating it — check there for the "why", this list is just the "what".
 
 ### Backend
-- `app.py` — Flask entry point; registers blueprints, boots loader threads for pre-selected models.
+- `app.py` — Flask entry point; registers blueprints, initializes the database, boots loader threads for pre-selected models.
 - `run_code.bat` — see [`run_code.bat`](#run_codebat) above.
+- `db.py` — SQLite connections, v1 schema, schema-version check; see [3.2](#32-storage-sqlite--dbpy-migrationpy).
+- `migration.py` — one-shot, repeatable import of the legacy JSON/txt data into `vesper.db`; see [3.2](#32-storage-sqlite--dbpy-migrationpy).
+- `jobs.py` — in-memory registry of running chat generations, one per chat; see [Request Flow](#3-request-flow-message--response).
+- `tests/` — `unittest` suites for migration, chat routes, lorebook routes, and generation.
 
 **`model_logic/`**
 - `model_manager.py` — low-level LLM/SD process lifecycle; see [Independent Model Lifecycles](#2-independent-model-lifecycles-llm--image) and [VRAM Management Strategy](#3-vram-management-strategy-independent-user-controlled).
@@ -287,9 +343,12 @@ Full flat index. Files with a dedicated writeup elsewhere in this doc link back 
 - `layer_weight_cache.py` — caches `layer_weights.py` output by file path; see [Layer-Fitting Algorithm](#35-layer-fitting-algorithm-model_logiclayer_weightspy-layer_weight_cachepy).
 
 **`routes/`**
-- `routes/chat.py` — `/chat`, token counting, summarization/meta-summarization endpoints; see [Configurable OOC Templates](#31-configurable-ooc-templates-routeschatpy-settingsjson) for the notes/`/cmd` injection mechanism.
-- `routes/characters.py` — character CRUD, chat history, notes, PNG chara-card import.
-- `routes/personas.py` — user persona CRUD.
+- `routes/chat.py` — `/chat` and the generation jobs (`/chat/status`, `/chat/stream`, `/chat/stop`), prompt building, lorebook scanning, token counting, summarization/meta-summarization endpoints; see [Request Flow](#3-request-flow-message--response) and [Configurable OOC Templates](#31-configurable-ooc-templates-routeschatpy-settingsjson).
+- `routes/chats.py` — chats per character: create/rename/delete, history load/save, clear, per-chat notes.
+- `routes/forks.py` — fork creation, rename/delete, fork history.
+- `routes/characters.py` — character CRUD, drafts, PNG chara-card import, token counts for character fields.
+- `routes/personas.py` — user persona CRUD, persona↔character connections.
+- `routes/lorebooks.py` — lorebook CRUD, character↔lorebook connections, auto-import from a PNG's `character_book`.
 - `routes/models.py` — model selection/unload endpoints and model listing.
 - `routes/settings.py` — read/write `settings.json`, per-model config save/validate.
 - `routes/image.py` — Stable Diffusion avatar/image generation endpoints.
@@ -315,8 +374,11 @@ Full flat index. Files with a dedicated writeup elsewhere in this doc link back 
 - `personas.js` — see [`static/js/personas.js`](#staticjspersonasjs) above.
 - `imageGen.js` — Stable Diffusion image/avatar generation streaming UI.
 - `chat.js` — core chat rendering, streaming, send/regenerate logic; see [Request Flow](#3-request-flow-message--response).
-- `chatSummary.js` — conversation summarization and meta-summarization UI. Split from `chat.js`.
-- `chatNotes.js` — persistent per-character notes panel. Split from `chat.js`.
+- `chats.js` — chat list per character, create/rename/delete; see [3.3](#33-characters-chats-forks-and-personas).
+- `entityPicker.js` — shared searchable picker modal; see [3.3](#33-characters-chats-forks-and-personas).
+- `lorebooks.js` — lorebook screens; see [3.4](#34-lorebooks-routeslorebooksPy-routeschatpy).
+- `chatSummary.js` — conversation summarization and meta-summarization UI. Split from `chat.js`. Also defines `renderStreamChunk()`, which `chat.js` uses while streaming.
+- `chatNotes.js` — persistent per-chat notes panel. Split from `chat.js`.
 - `chatDraft.js` — Telegram-style unsent-message draft persistence. Split from `chat.js`.
 - `scrollBounce.js` — see [Rubber-Band Overscroll](#rubber-band-overscroll-staticjsscrollbouncejs).
 - `modelManager.js` — model switching UI and per-model config modal. Split from old `main.js`.
@@ -345,6 +407,8 @@ Full flat index. Files with a dedicated writeup elsewhere in this doc link back 
 
 ## Known Issues / Open Items
 - ~~Mixed-content errors over ngrok tunnel~~ resolved (see Network Access Modes).
+- **Lorebook `at_depth` position not implemented** — entries with `position = 'at_depth'` are scanned and matched, but injected as `before_char` (no depth-based insertion yet).
+- **Pre-versioning `vesper.db` is rejected, not upgraded** — by design (see `db.py`), but there is no in-app guidance; the user must move the file aside and re-run `migration.py`.
 - **TurboQuant not factored into autodetect VRAM math** — not a blocker, just makes calculated `gpu_layers`/context headroom conservative rather than optimal on TurboQuant setups.
 - **No UI for manual layer-fitting override** — `gpu_layers` can already be set directly in `model_configs.json` (or via any future settings field that writes to it) and `autodetect_llm_cfg()` will happily leave it alone once populated, but there's no dedicated "Advanced" settings tab yet, no per-model VRAM-reserve override (hardcoded 1GB in `model_autoconfig.py`), and no flag distinguishing "user set this deliberately" from "autoconfig populated this, safe to recompute on next model swap" — a re-run of autodetect on config repair/update would currently overwrite a manual value. Planned for the 2nd great refactoring's settings pass.
 - **Background pattern has no orbital wobble, only self-rotation** — see bgPattern.js above. If revisited, try a `requestAnimationFrame`-driven JS animation instead of CSS `@keyframes` to sidestep the Chromium compositing issue.
