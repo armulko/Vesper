@@ -249,11 +249,31 @@ def save_draft(character_id):
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
+MAX_METADATA_BYTES = 5 * 1024 * 1024
+
+
+def _inflate_limited(blob):
+    """zlib.decompress with an output cap (decompression bomb guard)."""
+    import zlib
+    inflater = zlib.decompressobj()
+    out = inflater.decompress(blob, MAX_METADATA_BYTES)
+    if inflater.unconsumed_tail or not inflater.eof:
+        raise ValueError('metadata chunk is too large or truncated')
+    return out
+
+
+def _as_text(value):
+    return value if isinstance(value, str) else ''
+
+
+def _as_text_list(value):
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
 def _read_png_text_chunks(png_bytes):
     """Не тронуто — чистый бинарный парсинг PNG-чанков, к БД отношения не
     имеет, оставлен как был в старом routes/characters.py."""
     import struct
-    import zlib
 
     if png_bytes[:8] != b'\x89PNG\r\n\x1a\n':
         raise ValueError('not a PNG file')
@@ -275,7 +295,7 @@ def _read_png_text_chunks(png_bytes):
             if b'\x00' in data:
                 key, _, rest = data.partition(b'\x00')
                 try:
-                    val = zlib.decompress(rest[1:]).decode('utf-8', errors='replace')
+                    val = _inflate_limited(rest[1:]).decode('utf-8', errors='replace')
                     chunks[key.decode('latin-1')] = val
                 except Exception:
                     pass
@@ -285,7 +305,7 @@ def _read_png_text_chunks(png_bytes):
                 key, comp_flag, _comp_method, _lang, text = parts
                 try:
                     if comp_flag == b'\x01':
-                        text = zlib.decompress(text)
+                        text = _inflate_limited(text)
                     chunks[key.decode('latin-1')] = text.decode('utf-8', errors='replace')
                 except Exception:
                     pass
@@ -320,7 +340,7 @@ def import_character_png():
         except Exception:
             return jsonify({'success': False, 'error': 'character chunk found but could not be decoded (corrupt or unsupported encoding)'}), 400
 
-        data = card.get('data', card)
+        data = card.get('data', card) if isinstance(card, dict) else None
         if not isinstance(data, dict):
             return jsonify({'success': False, 'error': 'character chunk decoded but has no usable data (wrong shape)'}), 400
 
@@ -337,19 +357,19 @@ def import_character_png():
         return jsonify({
             'success': True,
             'data': {
-                'name': data.get('name', ''),
-                'description': data.get('description', ''),
-                'personality': data.get('personality', ''),
-                'scenario': data.get('scenario', ''),
-                'first_mes': data.get('first_mes', ''),
-                'mes_example': data.get('mes_example', ''),
-                'creator_notes': data.get('creator_notes', ''),
-                'system_prompt': data.get('system_prompt', ''),
-                'post_history_instructions': data.get('post_history_instructions', ''),
-                'alternate_greetings': data.get('alternate_greetings', []),
-                'tags': data.get('tags', []),
-                'creator': data.get('creator', ''),
-                'character_version': data.get('character_version', ''),
+                'name': _as_text(data.get('name')),
+                'description': _as_text(data.get('description')),
+                'personality': _as_text(data.get('personality')),
+                'scenario': _as_text(data.get('scenario')),
+                'first_mes': _as_text(data.get('first_mes')),
+                'mes_example': _as_text(data.get('mes_example')),
+                'creator_notes': _as_text(data.get('creator_notes')),
+                'system_prompt': _as_text(data.get('system_prompt')),
+                'post_history_instructions': _as_text(data.get('post_history_instructions')),
+                'alternate_greetings': _as_text_list(data.get('alternate_greetings')),
+                'tags': _as_text_list(data.get('tags')),
+                'creator': _as_text(data.get('creator')),
+                'character_version': _as_text(data.get('character_version')),
                 'extensions': data.get('extensions', {}) if isinstance(data.get('extensions'), dict) else {},
             },
             'image': f'data:image/png;base64,{avatar_b64}',

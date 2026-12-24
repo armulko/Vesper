@@ -602,7 +602,7 @@ function _addAlternateGreetingItem(container, text = '', index = null) {
         </div>
         <div class="field-accordion-body">
             <div class="field-accordion-body-inner">
-                <textarea class="alt-greeting-textarea field-textarea" data-token-id="${tokenKey}" rows="4">${text}</textarea>
+                <textarea class="alt-greeting-textarea field-textarea" data-token-id="${tokenKey}" rows="4">${escapeHtml(text)}</textarea>
             </div>
         </div>`;
     container.appendChild(item);

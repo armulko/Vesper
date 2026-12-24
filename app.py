@@ -1,8 +1,9 @@
 import warnings
 warnings.filterwarnings("ignore", message=".*pynvml package is deprecated.*", category=FutureWarning)
 
-from flask import Flask, render_template
-from flask_cors import CORS
+from flask import Flask, render_template, request, abort
+from urllib.parse import urlsplit
+import os
 import threading
 
 from model_logic.model_manager import load_llm, load_image_model
@@ -22,7 +23,18 @@ from routes.lorebooks import lorebooks_bp
 import db
 
 app = Flask(__name__)
-CORS(app)
+app.config['MAX_CONTENT_LENGTH'] = 20 * 1024 * 1024
+
+
+@app.before_request
+def reject_cross_origin_writes():
+    """Block state-changing requests sent by other websites (CSRF)."""
+    if request.method in ('GET', 'HEAD', 'OPTIONS'):
+        return
+    origin = request.headers.get('Origin')
+    if origin and urlsplit(origin).netloc != request.host:
+        abort(403)
+
 db.init_app(app)
 
 app.register_blueprint(chat_bp)
@@ -64,4 +76,4 @@ if __name__ == '__main__':
         t.join()
 
     start_inactivity_watchdog()
-    app.run(host='0.0.0.0', port=5000, threaded=True)
+    app.run(host=os.environ.get('VESPER_HOST', '127.0.0.1'), port=5000, threaded=True)

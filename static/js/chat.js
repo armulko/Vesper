@@ -11,10 +11,11 @@ function personaAvatarUrl(id) {
 let _characterNotes = '';
 
 function parseMarkdown(text) {
-    return text
+    // Escape first: card fields and model output are untrusted.
+    return escapeHtml(text)
         .replace(/\n{2,}/g, '\n')
         .replace(/\/cmd\s+(.+)/g, '<span class="ooc-cmd">$1</span>')
-        .replace(/^>\s?(.+)$\n?/gm, '<span class="markdown-quote">$1</span>')
+        .replace(/^&gt;\s?(.+)$\n?/gm, '<span class="markdown-quote">$1</span>')
         .replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em class="markdown-bold-italic">$1</em></strong>')
         .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
         .replace(/~~(.+?)~~/g, '<del class="markdown-strike">$1</del>')
@@ -59,8 +60,8 @@ function addMessage(text, isUser = false, messageIndex = null) {
         </div>
         <span class="message-sender-name">
             ${isUser
-                ? (currentPersona?.name || 'User')
-                : (currentCharacter?.name || 'AI')
+                ? escapeHtml(currentPersona?.name || 'User')
+                : escapeHtml(currentCharacter?.name || 'AI')
             }
         </span>
     `;
