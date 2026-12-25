@@ -186,6 +186,53 @@ def _fill_content_template(template, value):
 def build_system_prompt(character_prompt):
     return f"{cfg('prompts', 'DEFAULT_SYSTEM_RULES')}\n\nDESCRIPTION:\n{character_prompt}"
 
+def split_messages(history, names):
+    """Splits "Name: text" history into whole messages, keeping multi-line ones together."""
+    prefixes = tuple(f"{n}:" for n in names)
+    messages = []
+    for line in history.strip().split("\n"):
+        if messages and not line.startswith(prefixes):
+            messages[-1] += "\n" + line
+        else:
+            messages.append(line)
+    return messages
+
+
+def _to_turns(messages, char_name):
+    """Maps messages to alternating user/assistant turns."""
+    turns = []
+    prefix = f"{char_name}:"
+    for message in messages:
+        role = 'assistant' if message.startswith(prefix) else 'user'
+        if role == 'assistant':
+            text = message[len(prefix):].strip()
+        else:
+            text = message.split(":", 1)[-1].strip()
+        if turns and turns[-1]['role'] == role:
+            turns[-1]['content'] += "\n" + text
+        else:
+            turns.append({'role': role, 'content': text})
+    # Many templates require the first turn to come from the user (e.g. after a greeting).
+    if turns and turns[0]['role'] == 'assistant':
+        turns.insert(0, {'role': 'user', 'content': '[Start]'})
+    return turns
+
+
+def _apply_template(system_block, turns):
+    """Renders turns with the model's own template; None if llama-server can't."""
+    try:
+        resp = requests.post(
+            f"{cfg('system', 'LLAMA_SERVER_URL')}/apply-template",
+            json={'messages': [{'role': 'system', 'content': system_block}] + turns},
+            timeout=10)
+        if resp.status_code != 200:
+            return None
+        prompt = resp.json().get('prompt')
+        return prompt if isinstance(prompt, str) and prompt else None
+    except (requests.RequestException, ValueError, AttributeError):
+        return None
+
+
 def build_prompt(system_block, lines, char_name, ooc_command=None, post_history_instructions=None,
                   character_notes=None, lorebook_before_char='', lorebook_after_char=''):
     if lorebook_before_char:
@@ -194,8 +241,7 @@ def build_prompt(system_block, lines, char_name, ooc_command=None, post_history_
         # персонаже, не после неё (см. обсуждение позиционирования).
         system_block = f"{lorebook_before_char}\n\n{system_block}"
 
-    history_block = "\n".join(lines)
-    instruction_block = history_block
+    instruction_block = ""
     if character_notes:
         # Moved here from system_block on purpose: notes buried at the start of a
         # multi-thousand-token prompt get drowned out by history. Placing them
@@ -212,6 +258,20 @@ def build_prompt(system_block, lines, char_name, ooc_command=None, post_history_
     if ooc_command:
         ooc_template = cfg('prompts', 'OOC_TEMPLATE')
         instruction_block += "\n" + _fill_content_template(ooc_template, ooc_command) + "\n"
+    turns = _to_turns(lines, char_name)
+    if turns:
+        extra = instruction_block.strip()
+        if turns[-1]['role'] != 'user':
+            turns.append({'role': 'user', 'content': extra or '[Continue]'})
+        elif extra:
+            turns[-1]['content'] += "\n\n" + extra
+        prompt = _apply_template(system_block, turns)
+        print("[apply-template]", repr(prompt[-200:]) if prompt else "FALLBACK")
+        if prompt:
+            return prompt
+
+    # Fallback: the previous single-turn text template.
+    instruction_block = "\n".join(lines) + instruction_block
     t = get_active_llm_cfg().get('chat_template', {})
     return t.get('prompt_template', '{system_start}{system}{system_end}{inst_start}{instruction}{inst_end}{char_name}:').format(
         system_start=t.get('system_start', ''),
@@ -245,7 +305,12 @@ def _prepare_generation(data):
     post_history_instructions = replace_placeholders(post_history_instructions, char_name, user_name)
 
     llm_cfg = get_active_llm_cfg()
-    lines = conversation_history.strip().split("\n")
+    messages = data.get('messages')
+    if messages:
+        lines = [f"{m['name']}: {m['text']}" for m in messages if m.get('text', '').strip()]
+    else:
+        # Older cached frontend: recover message boundaries from the flat string.
+        lines = split_messages(conversation_history, (user_name, char_name))
 
     lorebook_before, lorebook_after = ('', '')
     if character_id:

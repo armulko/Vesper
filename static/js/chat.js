@@ -564,9 +564,14 @@ function _buildChatRequest(regenerate = false) {
     });
 
     const postHistoryInstructions = currentCharacter?.post_history_instructions?.trim() || '';
+    const messages = historyCopy.map(msg => ({
+        name: msg.isUser ? personaName : characterName,
+        text: msg.text
+    }));
+
     return {
         chatId: currentChatId,
-        systemPrompt, conversationHistory, personaName, characterName,
+        systemPrompt, conversationHistory, messages, personaName, characterName,
         oocCommand, characterNotes: _characterNotes, postHistoryInstructions,
         characterId: currentCharacter?.id ?? null,
         scanMessages: historyCopy.map(m => m.text).filter(Boolean),
@@ -900,6 +905,10 @@ async function suggestUserMessage() {
             body: JSON.stringify({
                 systemPrompt,
                 conversationHistory,
+                messages: chatHistory.map(msg => ({
+                    name: msg.isUser ? personaName : characterName,
+                    text: msg.text
+                })),
                 personaName: characterName,
                 characterName: personaName,
             })
