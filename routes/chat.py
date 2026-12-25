@@ -1,5 +1,7 @@
+import http.client
 import json
 import re
+import socket
 import time
 import requests
 from flask import Blueprint, request, jsonify, Response, stream_with_context
@@ -9,6 +11,7 @@ from db import get_db, connect, db_path
 from routes.chats import _get_or_create_main_fork
 import jobs
 import threading
+from urllib.parse import urlsplit
 
 chat_bp = Blueprint('chat', __name__)
 
@@ -355,36 +358,95 @@ def _prepare_generation(data):
     return payload, llm_cfg, token_count, f"{cfg('system', 'LLAMA_SERVER_URL')}/completion"
 
 
+class _LlamaStream:
+    """Streaming POST to llama-server that `cancel` can interrupt at any moment.
+
+    While the model processes the prompt, llama-server sends nothing and the
+    read blocks, so a watcher thread shuts the socket down instead. The server
+    sees the disconnect and drops the task."""
+
+    def __init__(self, url, payload, timeout, cancel=None):
+        parts = urlsplit(url)
+        cls = http.client.HTTPSConnection if parts.scheme == 'https' else http.client.HTTPConnection
+        self.conn = cls(parts.hostname, parts.port, timeout=timeout)
+        self.path = parts.path
+        self.body = json.dumps(payload).encode('utf-8')
+        self.cancel = cancel
+        self.done = threading.Event()
+        self.resp = None
+
+    def __enter__(self):
+        try:
+            self.conn.connect()
+            if self.cancel is not None:
+                threading.Thread(target=self._watch, args=(self.conn.sock,), daemon=True).start()
+            self.conn.request('POST', self.path, self.body, {'Content-Type': 'application/json'})
+            self.resp = self.conn.getresponse()
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
+
+    def __exit__(self, *exc):
+        self.done.set()
+        if self.resp is not None:
+            self.resp.close()
+        self.conn.close()
+        return False
+
+    def _watch(self, sock):
+        while not self.done.is_set():
+            if self.cancel.wait(0.1):
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass  # already closed
+                return
+
+    @property
+    def status_code(self):
+        return self.resp.status
+
+    def iter_lines(self):
+        for line in self.resp:
+            yield line.rstrip(b'\r\n')
+
+
 def _llama_tokens(url, payload, timeout_sec, cancel=None):
     """Yields reply tokens from llama-server until it stops or `cancel` is set."""
     last_activity = time.time()
-    with requests.post(url, json=payload, stream=True, timeout=timeout_sec) as resp:
-        if resp.status_code != 200:
-            raise RuntimeError(f'Generation server error: {resp.status_code}')
-        for line in resp.iter_lines():
-            if cancel is not None and cancel.is_set():
-                return
-            # Check for a hang timeout without spawning new threads
-            if time.time() - last_activity > timeout_sec:
-                raise TimeoutError("Generation hung")
-            if not line:
-                continue
-            last_activity = time.time()  # Reset the timer upon receiving data
-            line = line.decode("utf-8")
-            if not line.startswith("data: "):
-                continue
-            data_str = line[6:].strip()
-            if data_str == "[DONE]":  # Exit safely if the server sent an end-of-stream marker
-                return
-            try:
-                chunk = json.loads(data_str)
-            except json.JSONDecodeError:
-                continue
-            token = chunk.get("content", "")
-            if token:
-                yield token
-            if chunk.get("stop"):
-                return
+    try:
+        with _LlamaStream(url, payload, timeout_sec, cancel) as resp:
+            if resp.status_code != 200:
+                raise RuntimeError(f'Generation server error: {resp.status_code}')
+            for line in resp.iter_lines():
+                if cancel is not None and cancel.is_set():
+                    return
+                # Check for a hang timeout without spawning new threads
+                if time.time() - last_activity > timeout_sec:
+                    raise TimeoutError("Generation hung")
+                if not line:
+                    continue
+                last_activity = time.time()  # Reset the timer upon receiving data
+                line = line.decode("utf-8")
+                if not line.startswith("data: "):
+                    continue
+                data_str = line[6:].strip()
+                if data_str == "[DONE]":  # Exit safely if the server sent an end-of-stream marker
+                    return
+                try:
+                    chunk = json.loads(data_str)
+                except json.JSONDecodeError:
+                    continue
+                token = chunk.get("content", "")
+                if token:
+                    yield token
+                if chunk.get("stop"):
+                    return
+    except (OSError, http.client.HTTPException):
+        # Stop breaks the connection on purpose; that isn't an error.
+        if cancel is None or not cancel.is_set():
+            raise
 
 
 def _sse(data):

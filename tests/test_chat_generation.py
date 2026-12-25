@@ -40,7 +40,7 @@ class FakeLlama:
     def __init__(self):
         self.q = queue.Queue()
 
-    def __call__(self, url, **kwargs):
+    def __call__(self, url, *args, **kwargs):
         if url.endswith('/tokenize'):
             raise OSError('no tokenizer')
         return self
@@ -75,6 +75,7 @@ class GenerationTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.data, True)
         self.llama = FakeLlama()
         for p in (mock.patch.object(chat_module.requests, 'post', self.llama),
+                  mock.patch.object(chat_module, '_LlamaStream', self.llama),
                   mock.patch.object(chat_module, 'FLUSH_INTERVAL', 0),
                   mock.patch.dict(LLM_CFG, clear=True)):
             p.start()
