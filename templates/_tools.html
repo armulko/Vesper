@@ -132,10 +132,14 @@
                   </div>
                   <label class="field-label-sm">Position
                     <select class="field-input" id="lorebookEntryPosition">
-                      <option value="before_char">Before character description</option>
-                      <option value="after_char">After character description</option>
+                      <option value="after_char">After chat history (cache friendly)</option>
+                      <option value="before_char">Start of prompt (breaks KV cache)</option>
                       <option value="at_depth">At depth (currently same as before)</option>
                     </select>
+                  </label>
+                  <label class="field-checkbox-label">
+                    <input type="checkbox" id="lorebookEntryConstant">
+                    <span>Always active (ignores keywords)</span>
                   </label>
                   <label class="field-checkbox-label">
                     <input type="checkbox" id="lorebookEntryCase">

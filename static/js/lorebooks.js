@@ -163,8 +163,9 @@ function _lbNewEntry(entry = {}) {
         enabled: entry.enabled === undefined ? true : !!entry.enabled,
         priority: entry.priority ?? 100,
         case_sensitive: !!entry.case_sensitive,
-        position: entry.position || 'before_char',
+        position: entry.position || 'after_char',
         token_budget: entry.token_budget ?? null,
+        constant: !!entry.constant,
     };
 }
 
@@ -290,6 +291,7 @@ function _lbRenderForm() {
     _lbEl('lorebookEntryBudget').value = entry.token_budget ?? '';
     _lbEl('lorebookEntryPosition').value = entry.position;
     _lbEl('lorebookEntryCase').checked = entry.case_sensitive;
+    _lbEl('lorebookEntryConstant').checked = entry.constant;
     _lbEl('lorebookAdvanced').open = false;
     _lbRenderChips('lorebookKeys', 'keys');
     _lbRenderChips('lorebookSecondaryKeys', 'secondary_keys');
@@ -414,6 +416,7 @@ function _lbInitEditor() {
         lorebookEntryBudget: (e, el) => { e.token_budget = toInt(el.value, null); },
         lorebookEntryPosition: (e, el) => { e.position = el.value; },
         lorebookEntryCase: (e, el) => { e.case_sensitive = el.checked; },
+        lorebookEntryConstant: (e, el) => { e.constant = el.checked; },
     };
     Object.entries(bookFields).forEach(([id, apply]) => {
         _lbEl(id).addEventListener('input', ev => {

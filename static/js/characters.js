@@ -110,6 +110,8 @@ function handleDirectAvatarUpload(event) {
 // не генерится на фронте (Date.now()) — сервер сам выдаёт autoincrement id
 // на создании; редактирование бьёт по editingCharacterId как раньше.
 // character_book убран из payload — лорбуки сохраняются отдельно.
+let _pendingCharacterBook = null;
+
 function saveCharacter() {
     const name = document.getElementById('characterName').value.trim();
     const description = document.getElementById('characterDescription').value.trim();
@@ -160,6 +162,10 @@ function saveCharacter() {
             // Новый id приходит с бэка на создании (data.id) — на update
             // используем editingCharacterId как раньше, id не меняется.
             const savedId = editingCharacterId || data.id;
+            if (method === 'POST' && _pendingCharacterBook) {
+                _importCharacterBook(savedId, name, _pendingCharacterBook);
+            }
+            _pendingCharacterBook = null;
 
             if (editingCharacterId && currentCharacter?.id === editingCharacterId) {
                 currentCharacter = { ...currentCharacter };
@@ -204,6 +210,22 @@ function saveCharacter() {
 // юзеру "создать из этого лорбук?" — это задача вкладки лорбуков, здесь
 // пока просто игнорируется молча (данные не теряются на бэке, просто не
 // подхвачены здесь).
+function _importCharacterBook(characterId, characterName, book) {
+    const entries = book.entries.map(e => ({
+        ...e,
+        content: e.content || '',
+        priority: e.priority ?? e.insertion_order ?? 100,
+        position: e.position === 'before_char' ? 'before_char' : 'after_char',
+    }));
+    fetch(`${BASE_URL}/import_lorebook_from_character`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ character_id: characterId, name: book.name || characterName, entries })
+    }).then(r => r.json()).then(data => {
+        if (!data.success) showCustomAlert('Lorebook import failed: ' + data.error);
+    }).catch(error => showCustomAlert('Lorebook import failed: ' + error));
+}
+
 async function _importCharacterFromPng(event) {
     const file = event.target.files[0];
     event.target.value = '';
@@ -227,6 +249,7 @@ async function _importCharacterFromPng(event) {
 
     const data = result.data;
     editingCharacterId = null;
+    _pendingCharacterBook = result.raw_character_book?.entries?.length ? result.raw_character_book : null;
     if (typeof _resetTokenCache === 'function') _resetTokenCache();
 
     document.getElementById('characterName').value = data.name || '';
@@ -280,6 +303,7 @@ function editCharacter(id, event) {
         if (!character) return;
 
         editingCharacterId = id;
+        _pendingCharacterBook = null;
         if (typeof _resetTokenCache === 'function') _resetTokenCache();
         document.getElementById('characterName').value = character.name;
         document.getElementById('characterDescription').value = character.description || '';
@@ -361,6 +385,7 @@ function _collapseAllAccordions() {
 
 function _resetCharacterForm() {
     editingCharacterId = null;
+    _pendingCharacterBook = null;
     characterImage = null;
     if (typeof _resetTokenCache === 'function') _resetTokenCache();
     document.getElementById('characterName').value = '';

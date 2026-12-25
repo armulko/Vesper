@@ -97,8 +97,8 @@ def _insert_entries(db, lorebook_id, entries):
         db.execute(
             '''INSERT INTO lorebook_entries (
                    lorebook_id, keys, secondary_keys, content, enabled,
-                   priority, case_sensitive, position, token_budget
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                   priority, case_sensitive, position, token_budget, constant
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
             (
                 lorebook_id,
                 json.dumps(e.get('keys', []), ensure_ascii=False),
@@ -107,8 +107,9 @@ def _insert_entries(db, lorebook_id, entries):
                 1 if e.get('enabled', True) else 0,
                 e.get('priority', 100),
                 1 if e.get('case_sensitive') else 0,
-                e.get('position', 'before_char'),
+                e.get('position', 'after_char'),
                 e.get('token_budget'),
+                1 if e.get('constant') else 0,
             )
         )
 

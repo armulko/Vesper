@@ -359,13 +359,14 @@ def _migrate_character_book(conn, rec, char_id, report):
         prio = e.get('priority', e.get('insertion_order', 100))
         conn.execute(
             'INSERT INTO lorebook_entries (lorebook_id, keys, secondary_keys, content, enabled, '
-            'priority, case_sensitive, position, token_budget) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            'priority, case_sensitive, position, token_budget, constant) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             (lb, json.dumps(keys, ensure_ascii=False),
              json.dumps(sec, ensure_ascii=False) if sec else None, s(e.get('content')),
              0 if e.get('enabled') is False else 1,
              prio if isinstance(prio, int) and not isinstance(prio, bool) else 100,
              1 if e.get('case_sensitive') else 0, pos,
-             e.get('token_budget') if isinstance(e.get('token_budget'), int) else None))
+             e.get('token_budget') if isinstance(e.get('token_budget'), int) else None,
+             1 if e.get('constant') else 0))
     conn.execute('INSERT OR IGNORE INTO character_lorebooks (character_id, lorebook_id) VALUES (?, ?)',
                  (char_id, lb))
     report.bump('lorebooks_created')

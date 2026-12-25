@@ -129,7 +129,8 @@ CREATE TABLE lorebook_entries (
     priority                    INTEGER NOT NULL DEFAULT 100,
     case_sensitive              INTEGER NOT NULL DEFAULT 0,
     position                    TEXT NOT NULL DEFAULT 'before_char',
-    token_budget                INTEGER
+    token_budget                INTEGER,
+    constant                    INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE character_lorebooks (

@@ -110,7 +110,8 @@ def scan_lorebooks(character_id, lines, token_budget_fn, total_token_budget=None
         lorebook_ids
     ).fetchall()
 
-    triggered = [e for e in entries if _entry_triggers(e, scan_text_lower, scan_text_raw)]
+    triggered = [e for e in entries
+                 if e['constant'] or _entry_triggers(e, scan_text_lower, scan_text_raw)]
 
     before_parts, after_parts = [], []
     used_tokens = 0
@@ -191,34 +192,26 @@ def build_prompt(system_block, lines, char_name, ooc_command=None, post_history_
         # before_char едет в самый system_block, перед остальным DESCRIPTION —
         # это "фоновый лор мира", он должен читаться раньше информации о
         # персонаже, не после неё (см. обсуждение позиционирования).
-        safe_before = lorebook_before_char.replace("{", "{{").replace("}", "}}")
-        system_block = f"{safe_before}\n\n{system_block}"
+        system_block = f"{lorebook_before_char}\n\n{system_block}"
 
-    history_block = "\n".join(lines).replace("{", "{{").replace("}", "}}")
+    history_block = "\n".join(lines)
     instruction_block = history_block
     if character_notes:
         # Moved here from system_block on purpose: notes buried at the start of a
         # multi-thousand-token prompt get drowned out by history. Placing them
         # right before generation (OOC-style, same as ooc_command below) gives
         # them the same recency weight that made /cmd reliable.
-        safe_notes = character_notes.replace("{", "{{").replace("}", "}}")
         notes_template = cfg('prompts', 'NOTES_TEMPLATE')
-        instruction_block += "\n" + _fill_content_template(notes_template, safe_notes) + "\n"
+        instruction_block += "\n" + _fill_content_template(notes_template, character_notes) + "\n"
     if lorebook_after_char:
         # after_char — "важно прямо сейчас", инъектится ближе к генерации,
         # той же логикой recency что notes/ooc выше.
-        safe_after = lorebook_after_char.replace("{", "{{").replace("}", "}}")
-        instruction_block += f"\n{safe_after}\n"
+        instruction_block += f"\n{lorebook_after_char}\n"
     if post_history_instructions:
-        # Escaped the same way as the OOC note below — it's user/creator
-        # text riding through a .format() call downstream via prompt_template,
-        # so stray { or } would otherwise blow up formatting or get silently eaten.
-        safe_phi = post_history_instructions.replace("{", "{{").replace("}", "}}")
-        instruction_block += f"\n[{char_name}'s ongoing instructions: {safe_phi}]\n"
+        instruction_block += f"\n[{char_name}'s ongoing instructions: {post_history_instructions}]\n"
     if ooc_command:
-        safe_ooc = ooc_command.replace("{", "{{").replace("}", "}}")
         ooc_template = cfg('prompts', 'OOC_TEMPLATE')
-        instruction_block += "\n" + _fill_content_template(ooc_template, safe_ooc) + "\n"
+        instruction_block += "\n" + _fill_content_template(ooc_template, ooc_command) + "\n"
     t = get_active_llm_cfg().get('chat_template', {})
     return t.get('prompt_template', '{system_start}{system}{system_end}{inst_start}{instruction}{inst_end}{char_name}:').format(
         system_start=t.get('system_start', ''),
@@ -262,7 +255,8 @@ def _prepare_generation(data):
         # подавляющем большинстве случаев не меняется от урезания истории.
         # Не идеально точно на грани (очень короткая история), но избавляет
         # от лишних SQL-запросов на каждый pop() — разумный компромисс.
-        lorebook_before, lorebook_after = scan_lorebooks(character_id, lines, count_tokens_text)
+        lorebook_before, lorebook_after = scan_lorebooks(
+            character_id, data.get('scanMessages') or lines, count_tokens_text)
         if lorebook_before:
             lorebook_before = replace_placeholders(lorebook_before, char_name, user_name)
         if lorebook_after:

@@ -569,6 +569,7 @@ function _buildChatRequest(regenerate = false) {
         systemPrompt, conversationHistory, personaName, characterName,
         oocCommand, characterNotes: _characterNotes, postHistoryInstructions,
         characterId: currentCharacter?.id ?? null,
+        scanMessages: historyCopy.map(m => m.text).filter(Boolean),
         regenerate,
     };
 }
